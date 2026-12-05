@@ -143,6 +143,7 @@ pub struct ActionResponse<T: Serialize> {
     pub format: ResponseFormat,
     pub status: StatusCode,
     pub html: Option<String>,
+    pub html_redirect: Option<String>,
     pub canonical_url: String,
     pub title: String,
     pub ai_alternate_url: Option<String>,
@@ -159,6 +160,7 @@ impl<T: Serialize> ActionResponse<T> {
             format,
             status: StatusCode::OK,
             html: None,
+            html_redirect: None,
             canonical_url: "/".to_string(),
             title: "Ferrik".to_string(),
             ai_alternate_url: None,
@@ -182,6 +184,13 @@ impl<T: Serialize> ActionResponse<T> {
             self.html = Some(template.render()?);
         }
         Ok(self)
+    }
+
+    /// Sets an HTTP 303 See Other redirect target used only for `ResponseFormat::Html`
+    /// (PRG pattern for form submissions). JSON and AI responses still return the typed payload.
+    pub fn with_html_redirect(mut self, location: impl Into<String>) -> Self {
+        self.html_redirect = Some(location.into());
+        self
     }
 
     pub fn with_status(mut self, status: StatusCode) -> Self {
@@ -310,6 +319,9 @@ impl<T: Serialize> IntoResponse for ActionResponse<T> {
                     .into_response()
             }
             ResponseFormat::Html => {
+                if let Some(location) = self.html_redirect {
+                    return axum::response::Redirect::to(&location).into_response();
+                }
                 let html = self.html.clone().unwrap_or_else(|| {
                     format!(
                         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{}</title></head><body><main><h1>{}</h1></main></body></html>",

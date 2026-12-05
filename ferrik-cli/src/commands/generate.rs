@@ -1,0 +1,91 @@
+//! Implementation of `ferrik generate model|controller|scaffold`.
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+use std::path::PathBuf;
+
+use crate::cli::{GenerateArgs, GenerateCommand};
+use crate::commands::serve::validate_project_root;
+use crate::generators::{controller, fields::parse_fields, model, scaffold};
+
+#[derive(Debug, Serialize)]
+struct GenerateOutput {
+    status: &'static str,
+    command: String,
+    name: String,
+    files_created: Vec<String>,
+    files_modified: Vec<String>,
+}
+
+fn resolve_root(project_dir: Option<PathBuf>) -> Result<PathBuf> {
+    let root = match project_dir {
+        Some(dir) => dir,
+        None => std::env::current_dir().context("Failed to determine current directory")?,
+    };
+    validate_project_root(&root)?;
+    Ok(root)
+}
+
+pub fn run(args: GenerateArgs, json_output: bool) -> Result<()> {
+    match args.kind {
+        GenerateCommand::Model(m) => {
+            let root = resolve_root(m.project_dir)?;
+            let parsed_fields = parse_fields(&m.fields)?;
+            let res = model::generate(&root, &m.name, &parsed_fields, m.skip_tests)?;
+            emit_output(
+                json_output,
+                GenerateOutput {
+                    status: "ok",
+                    command: "generate model".to_string(),
+                    name: res.model_name,
+                    files_created: res.files_created,
+                    files_modified: res.files_modified,
+                },
+            )
+        }
+        GenerateCommand::Controller(c) => {
+            let root = resolve_root(c.project_dir)?;
+            let res = controller::generate(&root, &c.name, &c.actions, c.skip_tests)?;
+            emit_output(
+                json_output,
+                GenerateOutput {
+                    status: "ok",
+                    command: "generate controller".to_string(),
+                    name: res.name,
+                    files_created: res.files_created,
+                    files_modified: res.files_modified,
+                },
+            )
+        }
+        GenerateCommand::Scaffold(s) => {
+            let root = resolve_root(s.project_dir)?;
+            let parsed_fields = parse_fields(&s.fields)?;
+            let res = scaffold::generate(&root, &s.name, &parsed_fields, s.skip_tests)?;
+            emit_output(
+                json_output,
+                GenerateOutput {
+                    status: "ok",
+                    command: "generate scaffold".to_string(),
+                    name: res.model_name,
+                    files_created: res.files_created,
+                    files_modified: res.files_modified,
+                },
+            )
+        }
+    }
+}
+
+fn emit_output(json_output: bool, out: GenerateOutput) -> Result<()> {
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!("Generated {} '{}'", out.command, out.name);
+        for f in &out.files_created {
+            println!("  create  {}", f);
+        }
+        for f in &out.files_modified {
+            println!("  update  {}", f);
+        }
+    }
+    Ok(())
+}

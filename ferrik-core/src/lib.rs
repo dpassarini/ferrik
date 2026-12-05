@@ -7,6 +7,7 @@ pub mod config;
 pub mod db;
 pub mod discovery;
 pub mod error;
+pub mod extract;
 pub mod response;
 pub mod testing;
 
@@ -21,6 +22,9 @@ pub mod prelude {
         discovery_link_header, discovery_router, AgentEndpoint, AgentManifest,
     };
     pub use crate::error::{AppError, FormattedError};
+    pub use crate::extract::{
+        deserialize_bool_from_anything, validation_errors_to_vec, ActionInput,
+    };
     pub use crate::response::{ActionAffordance, ActionResponse, Format, ResponseFormat};
     pub use askama::Template;
     pub use axum::http::StatusCode;
@@ -35,6 +39,8 @@ pub mod prelude {
 pub use askama;
 pub use askama_axum;
 pub use axum;
+pub use chrono;
+pub use rust_decimal;
 pub use schemars;
 pub use sea_orm;
 pub use serde;

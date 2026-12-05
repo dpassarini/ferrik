@@ -2,6 +2,7 @@
 
 pub mod cli;
 pub mod commands;
+pub mod generators;
 pub mod templates;
 
 use anyhow::Result;
@@ -20,5 +21,10 @@ pub fn execute(cli: Cli) -> Result<()> {
     match cli.command {
         Commands::New(args) => commands::new::run(args, json_output),
         Commands::Serve(args) => commands::serve::run(args, json_output),
+        Commands::Generate(args) => commands::generate::run(args, json_output),
+        Commands::Db(args) => commands::db::run(args, json_output),
+        Commands::Inspect(args) => commands::inspect::run(args, json_output),
+        Commands::Check(args) => commands::check::run(args, json_output),
+        Commands::Test(args) => commands::test_cmd::run(args, json_output),
     }
 }

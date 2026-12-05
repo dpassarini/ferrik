@@ -1,0 +1,918 @@
+//! Generator for `ferrik generate scaffold <ModelName> <field:type...>`.
+
+use anyhow::{Context, Result};
+use std::fs;
+use std::path::Path;
+
+use crate::generators::fields::{pluralize, to_pascal_case, FieldSpec, FieldType};
+use crate::generators::metadata::{
+    inject_before_marker, register_mod, register_test_mod, upsert_manifest_routes_and_tools,
+    ManifestMcpTool, ManifestRoute,
+};
+use crate::generators::model::{self, detect_crate_name};
+
+#[derive(Debug, Clone)]
+pub struct GeneratedScaffold {
+    pub model_name: String,
+    pub singular: String,
+    pub plural: String,
+    pub files_created: Vec<String>,
+    pub files_modified: Vec<String>,
+}
+
+/// Generates a full-stack RESTful resource: model, migration, controller, Askama views,
+/// HTML5 templates, routes, AI discovery manifest entries, and CRUD integration tests.
+pub fn generate(
+    root: &Path,
+    raw_name: &str,
+    fields: &[FieldSpec],
+    skip_tests: bool,
+) -> Result<GeneratedScaffold> {
+    // 1. Generate model + migration + schema/manifest model entry
+    let generated_model = model::generate(root, raw_name, fields, true)?;
+    let singular = generated_model.snake_name.clone();
+    let plural = pluralize(&singular);
+    let model_name = generated_model.model_name.clone();
+    let plural_pascal = to_pascal_case(&plural);
+
+    let mut files_created = generated_model.files_created;
+    let mut files_modified = generated_model.files_modified;
+
+    // 2. Generate Askama view structs: src/views/<plural>.rs
+    let views_rel = format!("src/views/{}.rs", plural);
+    fs::create_dir_all(root.join("src/views"))?;
+    fs::write(
+        root.join(&views_rel),
+        render_views_rs(&singular, &plural, &model_name, fields),
+    )
+    .with_context(|| format!("Failed to write {}", views_rel))?;
+    files_created.push(views_rel);
+
+    register_mod(&root.join("src/views/mod.rs"), &plural)?;
+    files_modified.push("src/views/mod.rs".to_string());
+
+    // 3. Generate semantic HTML5 Askama templates
+    let tmpl_dir = root.join(format!("templates/{}", plural));
+    fs::create_dir_all(&tmpl_dir)?;
+
+    let template_files = [
+        ("index.html", render_index_html(&plural, &plural_pascal, fields)),
+        ("show.html", render_show_html(&singular, &plural, &model_name, fields)),
+        ("new.html", render_new_html(&plural, &model_name)),
+        ("edit.html", render_edit_html(&plural, &model_name)),
+        ("_form.html", render_form_html(fields)),
+    ];
+    for (filename, content) in template_files {
+        let rel = format!("templates/{}/{}", plural, filename);
+        fs::write(root.join(&rel), content)?;
+        files_created.push(rel);
+    }
+
+    // 4. Generate RESTful controller: src/controllers/<plural>_controller.rs
+    let ctrl_module = format!("{}_controller", plural);
+    let ctrl_rel = format!("src/controllers/{}.rs", ctrl_module);
+    fs::write(
+        root.join(&ctrl_rel),
+        render_scaffold_controller_rs(&singular, &plural, &model_name, &plural_pascal, fields),
+    )?;
+    files_created.push(ctrl_rel);
+
+    register_mod(&root.join("src/controllers/mod.rs"), &ctrl_module)?;
+    files_modified.push("src/controllers/mod.rs".to_string());
+
+    // 5. Inject routes and AI manifest entries into src/routes.rs
+    let routes_rs = root.join("src/routes.rs");
+    inject_before_marker(
+        &routes_rs,
+        "// ferrik:controller_imports",
+        &format!("controllers::{};", ctrl_module),
+        &format!("use crate::controllers::{};", ctrl_module),
+    )?;
+
+    let manifest_snippet = format!(
+        r#"manifest = manifest
+        .with_endpoint(AgentEndpoint::new("{plural}_index", "GET", "/{plural}.ai", "List all {plural}"))
+        .with_endpoint(AgentEndpoint::new("{plural}_show", "GET", "/{plural}/:id.ai", "Show a single {singular}"))
+        .with_action(ActionAffordance::with_schema::<crate::models::{singular}::InputDTO>("create_{singular}", "POST", "/{plural}", "Create a new {singular}"))
+        .with_action(ActionAffordance::with_schema::<crate::models::{singular}::InputDTO>("update_{singular}", "PUT", "/{plural}/:id", "Update an existing {singular}"))
+        .with_action(ActionAffordance::new("delete_{singular}", "DELETE", "/{plural}/:id", "Delete a {singular}"));"#,
+        plural = plural,
+        singular = singular,
+    );
+    inject_before_marker(
+        &routes_rs,
+        "// ferrik:manifest",
+        &format!("\"{}_index\"", plural),
+        &manifest_snippet,
+    )?;
+
+    let routes_snippet = format!(
+        r#"router = router
+        .route("/{plural}", get({ctrl}::index).post({ctrl}::create))
+        .route("/{plural}.html", get({ctrl}::index).post({ctrl}::create))
+        .route("/{plural}.json", get({ctrl}::index).post({ctrl}::create))
+        .route("/{plural}.ai", get({ctrl}::index).post({ctrl}::create))
+        .route("/ai/{plural}", get({ctrl}::index).post({ctrl}::create))
+        .route("/{plural}/new", get({ctrl}::new_form))
+        .route("/{plural}/new.html", get({ctrl}::new_form))
+        .route("/{plural}/new.ai", get({ctrl}::new_form))
+        .route("/ai/{plural}/new", get({ctrl}::new_form))
+        .route("/{plural}/:id", get({ctrl}::show).put({ctrl}::update).post({ctrl}::update).delete({ctrl}::destroy))
+        .route("/ai/{plural}/:id", get({ctrl}::show).put({ctrl}::update).delete({ctrl}::destroy))
+        .route("/{plural}/:id/edit", get({ctrl}::edit_form))
+        .route("/{plural}/:id/edit.html", get({ctrl}::edit_form))
+        .route("/{plural}/:id/edit.ai", get({ctrl}::edit_form))
+        .route("/ai/{plural}/:id/edit", get({ctrl}::edit_form))
+        .route("/{plural}/:id/delete", post({ctrl}::destroy));"#,
+        plural = plural,
+        ctrl = ctrl_module,
+    );
+    inject_before_marker(
+        &routes_rs,
+        "// ferrik:routes",
+        &format!(".route(\"/{}\"", plural),
+        &routes_snippet,
+    )?;
+    files_modified.push("src/routes.rs".to_string());
+
+    // 6. Update .ferrik/manifest.json with routes and MCP tools
+    let manifest_routes = vec![
+        ManifestRoute {
+            method: "GET".into(),
+            path: format!("/{}", plural),
+            controller: format!("{}::index", ctrl_module),
+            formats: vec!["html".into(), "json".into(), "ai".into()],
+        },
+        ManifestRoute {
+            method: "GET".into(),
+            path: format!("/{}/new", plural),
+            controller: format!("{}::new_form", ctrl_module),
+            formats: vec!["html".into(), "ai".into()],
+        },
+        ManifestRoute {
+            method: "POST".into(),
+            path: format!("/{}", plural),
+            controller: format!("{}::create", ctrl_module),
+            formats: vec!["html".into(), "json".into(), "ai".into()],
+        },
+        ManifestRoute {
+            method: "GET".into(),
+            path: format!("/{}/:id", plural),
+            controller: format!("{}::show", ctrl_module),
+            formats: vec!["html".into(), "json".into(), "ai".into()],
+        },
+        ManifestRoute {
+            method: "GET".into(),
+            path: format!("/{}/:id/edit", plural),
+            controller: format!("{}::edit_form", ctrl_module),
+            formats: vec!["html".into(), "ai".into()],
+        },
+        ManifestRoute {
+            method: "PUT".into(),
+            path: format!("/{}/:id", plural),
+            controller: format!("{}::update", ctrl_module),
+            formats: vec!["html".into(), "json".into(), "ai".into()],
+        },
+        ManifestRoute {
+            method: "DELETE".into(),
+            path: format!("/{}/:id", plural),
+            controller: format!("{}::destroy", ctrl_module),
+            formats: vec!["html".into(), "json".into(), "ai".into()],
+        },
+    ];
+    let mcp_tools = vec![
+        ManifestMcpTool {
+            name: format!("{}_create", plural),
+            method: "POST".into(),
+            path: format!("/{}", plural),
+            description: format!("Create a new {}", singular),
+        },
+        ManifestMcpTool {
+            name: format!("{}_update", plural),
+            method: "PUT".into(),
+            path: format!("/{}/:id", plural),
+            description: format!("Update an existing {}", singular),
+        },
+        ManifestMcpTool {
+            name: format!("{}_destroy", plural),
+            method: "DELETE".into(),
+            path: format!("/{}/:id", plural),
+            description: format!("Delete a {}", singular),
+        },
+    ];
+    upsert_manifest_routes_and_tools(root, manifest_routes, mcp_tools)?;
+
+    // 7. Generate tests/scaffolds/<plural>_test.rs unless --skip-tests
+    if !skip_tests {
+        let app_crate = detect_crate_name(root)?;
+        let test_rel = format!("tests/scaffolds/{}_test.rs", plural);
+        fs::create_dir_all(root.join("tests/scaffolds"))?;
+        fs::write(
+            root.join(&test_rel),
+            render_scaffold_test_rs(&app_crate, &singular, &plural, fields),
+        )?;
+        files_created.push(test_rel);
+
+        let harness = root.join("tests/scaffolds.rs");
+        register_test_mod(&harness, "scaffolds", &format!("{}_test", plural))?;
+        files_modified.push("tests/scaffolds.rs".to_string());
+    }
+
+    Ok(GeneratedScaffold {
+        model_name,
+        singular,
+        plural,
+        files_created,
+        files_modified,
+    })
+}
+
+fn render_views_rs(
+    singular: &str,
+    plural: &str,
+    model_name: &str,
+    fields: &[FieldSpec],
+) -> String {
+    let mut form_fields = String::new();
+    let mut default_fields = String::new();
+    let mut from_model_fields = String::new();
+    let mut from_dto_fields = String::new();
+
+    for f in fields {
+        let col = &f.column_name;
+        if f.field_type == FieldType::Bool {
+            form_fields.push_str(&format!("    pub {}: bool,\n", col));
+            default_fields.push_str(&format!("            {}: false,\n", col));
+            from_model_fields.push_str(&format!("            {col}: m.{col},\n"));
+            from_dto_fields.push_str(&format!("            {col}: d.{col},\n"));
+        } else {
+            form_fields.push_str(&format!("    pub {}: String,\n", col));
+            default_fields.push_str(&format!("            {}: String::new(),\n", col));
+            from_model_fields.push_str(&format!("            {col}: m.{col}.to_string(),\n"));
+            from_dto_fields.push_str(&format!("            {col}: d.{col}.to_string(),\n"));
+        }
+    }
+
+    format!(
+        r#"//! Askama view templates for `{model_name}` (`{plural}`).
+
+use askama::Template;
+
+use crate::models::{singular}::{{InputDTO, Model}};
+
+#[derive(Debug, Clone)]
+pub struct FormValues {{
+{form_fields}}}
+
+impl Default for FormValues {{
+    fn default() -> Self {{
+        Self {{
+{default_fields}        }}
+    }}
+}}
+
+impl From<&Model> for FormValues {{
+    fn from(m: &Model) -> Self {{
+        Self {{
+{from_model_fields}        }}
+    }}
+}}
+
+impl From<&InputDTO> for FormValues {{
+    fn from(d: &InputDTO) -> Self {{
+        Self {{
+{from_dto_fields}        }}
+    }}
+}}
+
+#[derive(Template)]
+#[template(path = "{plural}/index.html")]
+pub struct IndexTemplate {{
+    pub items: Vec<Model>,
+}}
+
+#[derive(Template)]
+#[template(path = "{plural}/show.html")]
+pub struct ShowTemplate {{
+    pub item: Model,
+}}
+
+#[derive(Template)]
+#[template(path = "{plural}/new.html")]
+pub struct NewTemplate {{
+    pub form: FormValues,
+    pub errors: Vec<String>,
+}}
+
+#[derive(Template)]
+#[template(path = "{plural}/edit.html")]
+pub struct EditTemplate {{
+    pub id: i32,
+    pub form: FormValues,
+    pub errors: Vec<String>,
+}}
+"#,
+        model_name = model_name,
+        plural = plural,
+        singular = singular,
+        form_fields = form_fields,
+        default_fields = default_fields,
+        from_model_fields = from_model_fields,
+        from_dto_fields = from_dto_fields,
+    )
+}
+
+fn render_index_html(plural: &str, plural_pascal: &str, fields: &[FieldSpec]) -> String {
+    let headers: String = fields
+        .iter()
+        .map(|f| format!("        <th>{}</th>\n", f.label()))
+        .collect();
+    let cells: String = fields
+        .iter()
+        .map(|f| format!("        <td>{{{{ item.{} }}}}</td>\n", f.column_name))
+        .collect();
+
+    format!(
+        r#"{{% extends "layouts/application.html" %}}
+
+{{% block title %}}{plural_pascal} — Ferrik{{% endblock %}}
+
+{{% block content %}}
+<header>
+  <h1>{plural_pascal}</h1>
+  <p><a href="/{plural}/new">New {singular_title}</a></p>
+</header>
+
+{{% if items.is_empty() %}}
+<p>No {plural} found yet.</p>
+{{% else %}}
+<table>
+  <thead>
+    <tr>
+      <th>ID</th>
+{headers}      <th>Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{% for item in items %}}
+    <tr>
+      <td>{{{{ item.id }}}}</td>
+{cells}      <td>
+        <a href="/{plural}/{{{{ item.id }}}}">Show</a>
+        <a href="/{plural}/{{{{ item.id }}}}/edit">Edit</a>
+        <form method="post" action="/{plural}/{{{{ item.id }}}}/delete">
+          <button type="submit">Delete</button>
+        </form>
+      </td>
+    </tr>
+    {{% endfor %}}
+  </tbody>
+</table>
+{{% endif %}}
+{{% endblock %}}
+"#,
+        plural = plural,
+        plural_pascal = plural_pascal,
+        singular_title = plural_pascal.trim_end_matches('s'),
+        headers = headers,
+        cells = cells,
+    )
+}
+
+fn render_show_html(
+    singular: &str,
+    plural: &str,
+    model_name: &str,
+    fields: &[FieldSpec],
+) -> String {
+    let rows: String = fields
+        .iter()
+        .map(|f| {
+            format!(
+                "      <tr><th>{}</th><td>{{{{ item.{} }}}}</td></tr>\n",
+                f.label(),
+                f.column_name
+            )
+        })
+        .collect();
+
+    format!(
+        r#"{{% extends "layouts/application.html" %}}
+
+{{% block title %}}{model_name} #{{{{ item.id }}}} — Ferrik{{% endblock %}}
+
+{{% block content %}}
+<article>
+  <h1>{model_name} #{{{{ item.id }}}}</h1>
+  <table>
+    <tbody>
+      <tr><th>ID</th><td>{{{{ item.id }}}}</td></tr>
+{rows}    </tbody>
+  </table>
+  <nav aria-label="{singular} actions">
+    <a href="/{plural}">Back to {plural}</a>
+    <a href="/{plural}/{{{{ item.id }}}}/edit">Edit</a>
+    <form method="post" action="/{plural}/{{{{ item.id }}}}/delete">
+      <button type="submit">Delete</button>
+    </form>
+  </nav>
+</article>
+{{% endblock %}}
+"#,
+        model_name = model_name,
+        singular = singular,
+        plural = plural,
+        rows = rows,
+    )
+}
+
+fn render_new_html(plural: &str, model_name: &str) -> String {
+    format!(
+        r#"{{% extends "layouts/application.html" %}}
+
+{{% block title %}}New {model_name} — Ferrik{{% endblock %}}
+
+{{% block content %}}
+<article>
+  <h1>New {model_name}</h1>
+  <form method="post" action="/{plural}">
+    {{% include "{plural}/_form.html" %}}
+    <button type="submit">Create {model_name}</button>
+  </form>
+  <p><a href="/{plural}">Back to {plural}</a></p>
+</article>
+{{% endblock %}}
+"#,
+        plural = plural,
+        model_name = model_name,
+    )
+}
+
+fn render_edit_html(plural: &str, model_name: &str) -> String {
+    format!(
+        r#"{{% extends "layouts/application.html" %}}
+
+{{% block title %}}Edit {model_name} #{{{{ id }}}} — Ferrik{{% endblock %}}
+
+{{% block content %}}
+<article>
+  <h1>Edit {model_name} #{{{{ id }}}}</h1>
+  <form method="post" action="/{plural}/{{{{ id }}}}">
+    {{% include "{plural}/_form.html" %}}
+    <button type="submit">Update {model_name}</button>
+  </form>
+  <p><a href="/{plural}/{{{{ id }}}}">Show</a> | <a href="/{plural}">Back to {plural}</a></p>
+</article>
+{{% endblock %}}
+"#,
+        plural = plural,
+        model_name = model_name,
+    )
+}
+
+fn render_form_html(fields: &[FieldSpec]) -> String {
+    let mut inputs = String::from("{% include \"shared/_errors.html\" %}\n");
+    for f in fields {
+        let col = &f.column_name;
+        let label = f.label();
+        let control = match f.field_type {
+            FieldType::String => format!(
+                "<input id=\"{col}\" name=\"{col}\" type=\"text\" value=\"{{{{ form.{col} }}}}\" required>"
+            ),
+            FieldType::Text => format!(
+                "<textarea id=\"{col}\" name=\"{col}\" rows=\"5\" required>{{{{ form.{col} }}}}</textarea>"
+            ),
+            FieldType::Int | FieldType::BigInt => format!(
+                "<input id=\"{col}\" name=\"{col}\" type=\"number\" value=\"{{{{ form.{col} }}}}\" required>"
+            ),
+            FieldType::Decimal => format!(
+                "<input id=\"{col}\" name=\"{col}\" type=\"number\" step=\"any\" value=\"{{{{ form.{col} }}}}\" required>"
+            ),
+            FieldType::Bool => format!(
+                "<input id=\"{col}\" name=\"{col}\" type=\"checkbox\" value=\"true\"{{% if form.{col} %}} checked{{% endif %}}>"
+            ),
+            FieldType::DateTime => format!(
+                "<input id=\"{col}\" name=\"{col}\" type=\"datetime-local\" value=\"{{{{ form.{col} }}}}\" required>"
+            ),
+            FieldType::References => format!(
+                "<select id=\"{col}\" name=\"{col}\"><option value=\"{{{{ form.{col} }}}}\">{{{{ form.{col} }}}}</option></select>"
+            ),
+        };
+        inputs.push_str(&format!(
+            "<label for=\"{col}\">{label}\n  {control}\n</label>\n",
+            col = col,
+            label = label,
+            control = control,
+        ));
+    }
+    inputs
+}
+
+fn render_scaffold_controller_rs(
+    singular: &str,
+    plural: &str,
+    model_name: &str,
+    plural_pascal: &str,
+    _fields: &[FieldSpec],
+) -> String {
+    format!(
+        r#"//! Full-stack RESTful controller for `{model_name}` (`/{plural}`).
+
+use axum::extract::{{Path, State}};
+use ferrik::prelude::*;
+use sea_orm::{{ActiveModelTrait, EntityTrait, IntoActiveModel, ModelTrait}};
+
+use crate::models::{singular}::{{Entity, InputDTO, Model}};
+use crate::views::{plural}::{{EditTemplate, FormValues, IndexTemplate, NewTemplate, ShowTemplate}};
+use crate::AppState;
+
+#[derive(Debug, Serialize)]
+pub struct DeleteResult {{
+    pub deleted: bool,
+    pub id: i32,
+}}
+
+fn parse_id_param(raw: &str, format: ResponseFormat) -> Result<i32, FormattedError> {{
+    let trimmed = raw
+        .strip_suffix(".html")
+        .or_else(|| raw.strip_suffix(".json"))
+        .or_else(|| raw.strip_suffix(".ai"))
+        .unwrap_or(raw);
+    trimmed
+        .parse::<i32>()
+        .map_err(|_| AppError::BadRequest(format!("Invalid id '{{}}'", raw)).with_format(format))
+}}
+
+/// `GET /{plural}` (`.html`, `.json`, `.ai`)
+pub async fn index(
+    State(state): State<AppState>,
+    Format(format): Format,
+) -> Result<ActionResponse<Vec<Model>>, FormattedError> {{
+    let items = Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(|e| AppError::from(e).with_format(format))?;
+
+    let tmpl = IndexTemplate {{ items: items.clone() }};
+    let resp = ActionResponse::new(format, items)
+        .with_title("{plural_pascal}")
+        .with_canonical_url("/{plural}")
+        .with_ai_alternate("/{plural}.ai")
+        .with_template(&tmpl)
+        .map_err(|e| e.with_format(format))?
+        .with_action(ActionAffordance::with_schema::<InputDTO>(
+            "create_{singular}",
+            "POST",
+            "/{plural}",
+            "Create a new {singular}",
+        ));
+    Ok(resp)
+}}
+
+/// `GET /{plural}/new` (`.html`, `.ai`)
+pub async fn new_form(
+    Format(format): Format,
+) -> Result<ActionResponse<serde_json::Value>, FormattedError> {{
+    let tmpl = NewTemplate {{
+        form: FormValues::default(),
+        errors: Vec::new(),
+    }};
+    let resp = ActionResponse::new(format, serde_json::json!({{ "resource": "{singular}", "form": "new" }}))
+        .with_title("New {model_name}")
+        .with_canonical_url("/{plural}/new")
+        .with_ai_alternate("/{plural}/new.ai")
+        .with_template(&tmpl)
+        .map_err(|e| e.with_format(format))?
+        .with_action(ActionAffordance::with_schema::<InputDTO>(
+            "create_{singular}",
+            "POST",
+            "/{plural}",
+            "Submit a new {singular}",
+        ));
+    Ok(resp)
+}}
+
+/// `POST /{plural}` (`.html`, `.json`, `.ai`)
+pub async fn create(
+    State(state): State<AppState>,
+    Format(format): Format,
+    ActionInput(input): ActionInput<InputDTO>,
+) -> Result<ActionResponse<Model>, FormattedError> {{
+    if let Err(validation_errs) = input.validate() {{
+        let errors = validation_errors_to_vec(&validation_errs);
+        return Err(AppError::Validation(errors).with_format(format));
+    }}
+
+    let created = input
+        .into_active_model()
+        .insert(&state.db)
+        .await
+        .map_err(|e| AppError::from(e).with_format(format))?;
+
+    let show_url = format!("/{plural}/{{}}", created.id);
+    Ok(ActionResponse::new(format, created)
+        .with_status(StatusCode::CREATED)
+        .with_title("{model_name} Created")
+        .with_canonical_url(show_url.clone())
+        .with_html_redirect(show_url)
+        .with_flash("{model_name} created successfully"))
+}}
+
+/// `GET /{plural}/:id` (`.html`, `.json`, `.ai`)
+pub async fn show(
+    State(state): State<AppState>,
+    Format(format): Format,
+    Path(raw_id): Path<String>,
+) -> Result<ActionResponse<Model>, FormattedError> {{
+    let id = parse_id_param(&raw_id, format)?;
+    let item = Entity::find_by_id(id)
+        .one(&state.db)
+        .await
+        .map_err(|e| AppError::from(e).with_format(format))?
+        .ok_or_else(|| AppError::NotFound(format!("{model_name} {{}} not found", id)).with_format(format))?;
+
+    let tmpl = ShowTemplate {{ item: item.clone() }};
+    let canonical = format!("/{plural}/{{}}", id);
+    let resp = ActionResponse::new(format, item)
+        .with_title(format!("{model_name} #{{}}", id))
+        .with_canonical_url(canonical.clone())
+        .with_ai_alternate(format!("{{}}.ai", canonical))
+        .with_template(&tmpl)
+        .map_err(|e| e.with_format(format))?
+        .with_action(ActionAffordance::with_schema::<InputDTO>(
+            "update_{singular}",
+            "PUT",
+            canonical.clone(),
+            "Update this {singular}",
+        ))
+        .with_action(ActionAffordance::new(
+            "delete_{singular}",
+            "DELETE",
+            canonical,
+            "Delete this {singular}",
+        ));
+    Ok(resp)
+}}
+
+/// `GET /{plural}/:id/edit` (`.html`, `.ai`)
+pub async fn edit_form(
+    State(state): State<AppState>,
+    Format(format): Format,
+    Path(raw_id): Path<String>,
+) -> Result<ActionResponse<Model>, FormattedError> {{
+    let id = parse_id_param(&raw_id, format)?;
+    let item = Entity::find_by_id(id)
+        .one(&state.db)
+        .await
+        .map_err(|e| AppError::from(e).with_format(format))?
+        .ok_or_else(|| AppError::NotFound(format!("{model_name} {{}} not found", id)).with_format(format))?;
+
+    let tmpl = EditTemplate {{
+        id,
+        form: FormValues::from(&item),
+        errors: Vec::new(),
+    }};
+    let resp = ActionResponse::new(format, item)
+        .with_title(format!("Edit {model_name} #{{}}", id))
+        .with_canonical_url(format!("/{plural}/{{}}/edit", id))
+        .with_ai_alternate(format!("/{plural}/{{}}/edit.ai", id))
+        .with_template(&tmpl)
+        .map_err(|e| e.with_format(format))?
+        .with_action(ActionAffordance::with_schema::<InputDTO>(
+            "update_{singular}",
+            "PUT",
+            format!("/{plural}/{{}}", id),
+            "Save changes to this {singular}",
+        ));
+    Ok(resp)
+}}
+
+/// `PUT /{plural}/:id` (`.html`, `.json`, `.ai`)
+pub async fn update(
+    State(state): State<AppState>,
+    Format(format): Format,
+    Path(raw_id): Path<String>,
+    ActionInput(input): ActionInput<InputDTO>,
+) -> Result<ActionResponse<Model>, FormattedError> {{
+    let id = parse_id_param(&raw_id, format)?;
+    let existing = Entity::find_by_id(id)
+        .one(&state.db)
+        .await
+        .map_err(|e| AppError::from(e).with_format(format))?
+        .ok_or_else(|| AppError::NotFound(format!("{model_name} {{}} not found", id)).with_format(format))?;
+
+    if let Err(validation_errs) = input.validate() {{
+        let errors = validation_errors_to_vec(&validation_errs);
+        return Err(AppError::Validation(errors).with_format(format));
+    }}
+
+    let updated = input
+        .apply_to(existing.into_active_model())
+        .update(&state.db)
+        .await
+        .map_err(|e| AppError::from(e).with_format(format))?;
+
+    let show_url = format!("/{plural}/{{}}", id);
+    Ok(ActionResponse::new(format, updated)
+        .with_title(format!("{model_name} #{{}} Updated", id))
+        .with_canonical_url(show_url.clone())
+        .with_html_redirect(show_url)
+        .with_flash("{model_name} updated successfully"))
+}}
+
+/// `DELETE /{plural}/:id` (`.html`, `.json`, `.ai`)
+pub async fn destroy(
+    State(state): State<AppState>,
+    Format(format): Format,
+    Path(raw_id): Path<String>,
+) -> Result<ActionResponse<DeleteResult>, FormattedError> {{
+    let id = parse_id_param(&raw_id, format)?;
+    let existing = Entity::find_by_id(id)
+        .one(&state.db)
+        .await
+        .map_err(|e| AppError::from(e).with_format(format))?
+        .ok_or_else(|| AppError::NotFound(format!("{model_name} {{}} not found", id)).with_format(format))?;
+
+    existing
+        .delete(&state.db)
+        .await
+        .map_err(|e| AppError::from(e).with_format(format))?;
+
+    Ok(ActionResponse::new(format, DeleteResult {{ deleted: true, id }})
+        .with_title("{model_name} Deleted")
+        .with_canonical_url("/{plural}")
+        .with_html_redirect("/{plural}")
+        .with_flash("{model_name} deleted successfully"))
+}}
+"#,
+        singular = singular,
+        plural = plural,
+        model_name = model_name,
+        plural_pascal = plural_pascal,
+    )
+}
+
+fn render_scaffold_test_rs(
+    app_crate: &str,
+    singular: &str,
+    plural: &str,
+    fields: &[FieldSpec],
+) -> String {
+    let create_json_fields: String = fields
+        .iter()
+        .map(|f| format!("        \"{}\": {},\n", f.column_name, f.sample_json_value(false)))
+        .collect();
+    let update_json_fields: String = fields
+        .iter()
+        .map(|f| format!("        \"{}\": {},\n", f.column_name, f.sample_json_value(true)))
+        .collect();
+    let create_form_fields: String = fields
+        .iter()
+        .map(|f| {
+            format!(
+                "            (\"{}\", \"{}\"),\n",
+                f.column_name,
+                f.sample_form_value(false)
+            )
+        })
+        .collect();
+
+    let has_string_validation = fields
+        .iter()
+        .any(|f| matches!(f.field_type, FieldType::String | FieldType::Text));
+
+    let validation_block = if has_string_validation {
+        let invalid_json_fields: String = fields
+            .iter()
+            .map(|f| {
+                let val = match f.field_type {
+                    FieldType::String | FieldType::Text => "\"\"".to_string(),
+                    _ => f.sample_json_value(false),
+                };
+                format!("        \"{}\": {},\n", f.column_name, val)
+            })
+            .collect();
+        format!(
+            r#"
+#[tokio::test]
+async fn {plural}_rejects_invalid_payload_with_422() {{
+    let app = spawn_app().await;
+
+    let invalid = serde_json::json!({{
+{invalid_json_fields}    }});
+
+    app.post_json("/{plural}.json", &invalid)
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+}}
+"#,
+            plural = plural,
+            invalid_json_fields = invalid_json_fields,
+        )
+    } else {
+        String::new()
+    };
+
+    format!(
+        r#"//! Auto-generated full-stack CRUD integration tests for `/{plural}` (HTML, JSON, `.ai`, and 422).
+
+use ferrik::axum::http::StatusCode;
+use ferrik::config::AppConfig;
+use ferrik::testing::TestApp;
+use migration::{{Migrator, MigratorTrait}};
+use serde_json::Value;
+
+async fn spawn_app() -> TestApp {{
+    TestApp::spawn_with(|db| async move {{
+        Migrator::up(&db, None).await.expect("migrations failed");
+        {app}::build_router(db, AppConfig::default())
+    }})
+    .await
+}}
+
+#[tokio::test]
+async fn {plural}_full_crud_across_json_html_and_ai() {{
+    let app = spawn_app().await;
+
+    // 1. Index starts empty in HTML, JSON, and AI
+    app.get_html("/{plural}").await.assert_ok();
+    let list: Vec<Value> = app.get_json("/{plural}.json").await.assert_ok().json();
+    assert!(list.is_empty());
+    app.get_ai("/{plural}.ai")
+        .await
+        .assert_ok()
+        .assert_has_action("create_{singular}");
+
+    // 2. Create via JSON
+    let payload = serde_json::json!({{
+{create_json_fields}    }});
+    let created: Value = app
+        .post_json("/{plural}.json", &payload)
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json();
+    let id = created["id"].as_i64().expect("missing id");
+
+    // 3. Show in HTML, JSON, and AI
+    app.get_html(&format!("/{plural}/{{}}", id))
+        .await
+        .assert_ok()
+        .assert_header_contains("link", "/.well-known/ferrik-agent.json");
+    let shown: Value = app
+        .get_json(&format!("/{plural}/{{}}.json", id))
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(shown["id"], id);
+    app.get_ai(&format!("/{plural}/{{}}.ai", id))
+        .await
+        .assert_ok()
+        .assert_has_action("update_{singular}")
+        .assert_has_action("delete_{singular}");
+
+    // 4. New and Edit views
+    app.get_html("/{plural}/new").await.assert_ok();
+    app.get_html(&format!("/{plural}/{{}}/edit", id)).await.assert_ok();
+
+    // 5. Update via JSON
+    let updated_payload = serde_json::json!({{
+{update_json_fields}    }});
+    let updated: Value = app
+        .put_json(&format!("/{plural}/{{}}.json", id), &updated_payload)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(updated["id"], id);
+
+    // 6. Create via HTML form (PRG 303 redirect)
+    app.post_form(
+        "/{plural}",
+        &[
+{create_form_fields}        ],
+    )
+    .await
+    .assert_status(StatusCode::SEE_OTHER);
+
+    // 7. Delete via JSON
+    let deleted: Value = app
+        .delete(&format!("/{plural}/{{}}.json", id))
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(deleted["deleted"], true);
+
+    // 8. Show deleted record returns 404
+    app.get_json(&format!("/{plural}/{{}}.json", id))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+}}
+{validation_block}"#,
+        app = app_crate,
+        singular = singular,
+        plural = plural,
+        create_json_fields = create_json_fields,
+        update_json_fields = update_json_fields,
+        create_form_fields = create_form_fields,
+        validation_block = validation_block,
+    )
+}

@@ -57,8 +57,10 @@ migration = {{ path = "migration" }}
 askama = {{ version = "0.12", features = ["with-axum"] }}
 askama_axum = "0.4"
 axum = "0.7"
-schemars = "0.8"
-sea-orm = {{ version = "1.1", default-features = false, features = ["runtime-tokio-rustls", "macros", "{sqlx_feat}"] }}
+chrono = {{ version = "0.4", features = ["serde"] }}
+rust_decimal = {{ version = "1.36", features = ["serde-with-str"] }}
+schemars = {{ version = "0.8", features = ["chrono", "rust_decimal"] }}
+sea-orm = {{ version = "1.1", default-features = false, features = ["runtime-tokio-rustls", "macros", "with-chrono", "with-rust_decimal", "{sqlx_feat}"] }}
 sea-orm-migration = {{ version = "1.1", default-features = false, features = ["runtime-tokio-rustls", "{sqlx_feat}"] }}
 serde = {{ version = "1.0", features = ["derive"] }}
 serde_json = "1.0"
@@ -86,8 +88,14 @@ publish = false
 name = "migration"
 path = "src/lib.rs"
 
+[[bin]]
+name = "ferrik-migrate"
+path = "src/main.rs"
+
 [dependencies]
+dotenvy = "0.15"
 sea-orm-migration = {{ version = "1.1", default-features = false, features = ["runtime-tokio-rustls", "{sqlx_feat}"] }}
+tokio = {{ version = "1.40", features = ["macros", "rt-multi-thread"] }}
 "#,
         sqlx_feat = ctx.migration_sqlx_feature(),
     )
@@ -98,13 +106,71 @@ pub fn migration_lib_rs() -> String {
 
 pub use sea_orm_migration::prelude::*;
 
+// ferrik:migration_mods
+
 pub struct Migrator;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![]
+        vec![
+            // ferrik:migrations
+        ]
     }
+}
+"#
+    .to_string()
+}
+
+pub fn migration_main_rs() -> String {
+    r#"//! Migration runner invoked by `ferrik db migrate` and `ferrik db rollback`.
+
+use migration::{Migrator, MigratorTrait};
+use sea_orm_migration::sea_orm::Database;
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = dotenvy::dotenv();
+    let args: Vec<String> = std::env::args().collect();
+    let action = args.get(1).map(String::as_str).unwrap_or("up");
+
+    let db_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "sqlite://storage/development.sqlite3?mode=rwc".to_string());
+
+    if let Some(rest) = db_url.strip_prefix("sqlite://") {
+        let path_part = rest.split('?').next().unwrap_or("");
+        if !path_part.is_empty() && path_part != ":memory:" {
+            if let Some(parent) = Path::new(path_part).parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+        }
+    }
+
+    let db = Database::connect(&db_url).await?;
+
+    match action {
+        "up" => {
+            Migrator::up(&db, None).await?;
+            println!("Migrations applied successfully.");
+        }
+        "down" => {
+            let steps: u32 = args
+                .get(2)
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(1);
+            Migrator::down(&db, Some(steps)).await?;
+            println!("Rolled back {} migration(s).", steps);
+        }
+        other => {
+            eprintln!("Unknown migration action: {}", other);
+            std::process::exit(1);
+        }
+    }
+
+    Ok(())
 }
 "#
     .to_string()
@@ -330,23 +396,30 @@ pub fn build_router(db: DatabaseConnection, config: AppConfig) -> Router {
 pub fn src_routes_rs() -> String {
     r#"//! Central route registry for HTML, JSON, `.ai`, and AI discovery endpoints.
 
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
-use ferrik::discovery::{discovery_router, AgentManifest};
+use ferrik::discovery::{discovery_router, AgentEndpoint, AgentManifest};
+use ferrik::response::ActionAffordance;
 use tower_http::services::ServeDir;
 
 use crate::controllers::home_controller;
+// ferrik:controller_imports
 use crate::AppState;
 
 /// Registers all application routes and AI discovery endpoints.
+#[allow(unused_imports, unused_mut)]
 pub fn register(state: AppState) -> Router {
-    let manifest = AgentManifest::new(state.config.name.clone(), env!("CARGO_PKG_VERSION"));
+    let mut manifest = AgentManifest::new(state.config.name.clone(), env!("CARGO_PKG_VERSION"));
+    // ferrik:manifest
 
-    Router::new()
+    let mut router = Router::new()
         .route("/", get(home_controller::index))
         .route("/index.html", get(home_controller::index))
         .route("/index.json", get(home_controller::index))
-        .route("/ai", get(home_controller::index))
+        .route("/ai", get(home_controller::index));
+    // ferrik:routes
+
+    router
         .merge(discovery_router(manifest))
         .nest_service("/public", ServeDir::new("public"))
         .with_state(state)
