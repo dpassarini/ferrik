@@ -3,7 +3,11 @@ name = "ferrik-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "../README.md"
 description = "Core runtime, triple-response engine, AI discovery, and testing framework for Ferrik"
+keywords = ["web", "mvc", "axum", "mcp", "ai"]
+categories = ["web-programming::http-server", "asynchronous"]
 
 [features]
 default = ["db-sqlite"]

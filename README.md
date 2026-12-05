@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dpassarini/ferrik/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dpassarini/ferrik/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/dpassarini/ferrik/badges/coverage.json)](https://github.com/dpassarini/ferrik/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/dpassarini/ferrik/blob/main/Cargo.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/dpassarini/ferrik/blob/main/LICENSE)
 
 **Ferrik** is an AI-first, full-stack MVC web framework written in **Rust**, combining Ruby on Rails *Convention over Configuration* ergonomics with native **Agent Experience (AX)** alongside human developers.
 
