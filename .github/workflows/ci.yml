@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-and-coverage:
+    name: Test & Coverage
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Run tests with LLVM coverage (>= 85% line coverage)
+        run: |
+          cargo llvm-cov --workspace --json --output-path coverage.json --fail-under-lines 85
+          cargo llvm-cov report --summary-only | tee coverage-summary.txt
+
+      - name: Publish coverage summary to GitHub Step Summary
+        run: |
+          PERCENT=$(jq -r '.data[0].totals.lines.percent | (. * 10 | round / 10)' coverage.json)
+          {
+            echo "## Test Coverage Summary"
+            echo ""
+            echo "**Line Coverage:** \`${PERCENT}%\`"
+            echo ""
+            echo '```text'
+            cat coverage-summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update coverage badge on badges branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          PERCENT=$(jq -r '.data[0].totals.lines.percent | (. * 10 | round / 10)' coverage.json)
+          COLOR=$(awk -v p="$PERCENT" 'BEGIN {
+            if (p >= 90) print "brightgreen";
+            else if (p >= 85) print "green";
+            else if (p >= 75) print "yellowgreen";
+            else if (p >= 60) print "yellow";
+            else print "red";
+          }')
+
+          BADGE_DIR=$(mktemp -d)
+          cat > "$BADGE_DIR/coverage.json" <<EOF
+          {
+            "schemaVersion": 1,
+            "label": "coverage",
+            "message": "${PERCENT}%",
+            "color": "${COLOR}"
+          }
+          EOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin badges >/dev/null 2>&1; then
+            git fetch origin badges
+            git worktree add "$BADGE_DIR/repo" origin/badges
+            cd "$BADGE_DIR/repo"
+            git checkout -B badges
+          else
+            git worktree add --orphan -b badges "$BADGE_DIR/repo"
+            cd "$BADGE_DIR/repo"
+          fi
+
+          cp "$BADGE_DIR/coverage.json" coverage.json
+          git add coverage.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ci): update coverage badge to ${PERCENT}%"
+            git push origin HEAD:badges
+          fi
