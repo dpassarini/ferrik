@@ -1,0 +1,666 @@
+//! Code and configuration templates for `ferrik new`.
+
+use crate::cli::DatabaseDriver;
+use std::path::Path;
+
+/// Context used to render all files for a newly scaffolded Ferrik application.
+pub struct NewAppContext {
+    pub app_name: String,
+    pub db: DatabaseDriver,
+    pub ferrik_core_dep: String,
+}
+
+impl NewAppContext {
+    pub fn new(app_name: String, db: DatabaseDriver, ferrik_core_path: Option<&Path>) -> Self {
+        let feature = db.cargo_feature();
+        let ferrik_core_dep = match ferrik_core_path {
+            Some(path) => format!(
+                "ferrik = {{ package = \"ferrik-core\", path = {:?}, default-features = false, features = [\"{}\"] }}",
+                path.display().to_string(),
+                feature
+            ),
+            None => format!(
+                "ferrik = {{ package = \"ferrik-core\", version = \"0.1.0\", default-features = false, features = [\"{}\"] }}",
+                feature
+            ),
+        };
+
+        Self {
+            app_name,
+            db,
+            ferrik_core_dep,
+        }
+    }
+
+    pub fn migration_sqlx_feature(&self) -> &'static str {
+        match self.db {
+            DatabaseDriver::Sqlite => "sqlx-sqlite",
+            DatabaseDriver::Postgres => "sqlx-postgres",
+            DatabaseDriver::Mysql => "sqlx-mysql",
+        }
+    }
+}
+
+pub fn cargo_toml(ctx: &NewAppContext) -> String {
+    format!(
+        r#"[workspace]
+members = ["migration"]
+
+[package]
+name = "{app}"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+{ferrik_dep}
+migration = {{ path = "migration" }}
+askama = {{ version = "0.12", features = ["with-axum"] }}
+askama_axum = "0.4"
+axum = "0.7"
+schemars = "0.8"
+sea-orm = {{ version = "1.1", default-features = false, features = ["runtime-tokio-rustls", "macros", "{sqlx_feat}"] }}
+sea-orm-migration = {{ version = "1.1", default-features = false, features = ["runtime-tokio-rustls", "{sqlx_feat}"] }}
+serde = {{ version = "1.0", features = ["derive"] }}
+serde_json = "1.0"
+tokio = {{ version = "1.40", features = ["full"] }}
+tower-http = {{ version = "0.6", features = ["fs", "trace"] }}
+tracing = "0.1"
+tracing-subscriber = {{ version = "0.3", features = ["env-filter"] }}
+validator = {{ version = "0.18", features = ["derive"] }}
+"#,
+        app = ctx.app_name,
+        ferrik_dep = ctx.ferrik_core_dep,
+        sqlx_feat = ctx.migration_sqlx_feature(),
+    )
+}
+
+pub fn migration_cargo_toml(ctx: &NewAppContext) -> String {
+    format!(
+        r#"[package]
+name = "migration"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "migration"
+path = "src/lib.rs"
+
+[dependencies]
+sea-orm-migration = {{ version = "1.1", default-features = false, features = ["runtime-tokio-rustls", "{sqlx_feat}"] }}
+"#,
+        sqlx_feat = ctx.migration_sqlx_feature(),
+    )
+}
+
+pub fn migration_lib_rs() -> String {
+    r#"//! SeaORM migration registry for this Ferrik application.
+
+pub use sea_orm_migration::prelude::*;
+
+pub struct Migrator;
+
+#[async_trait::async_trait]
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![]
+    }
+}
+"#
+    .to_string()
+}
+
+pub fn app_toml(ctx: &NewAppContext) -> String {
+    format!(
+        r#"name = "{app}"
+environment = "development"
+host = "127.0.0.1"
+port = 3000
+ai_discovery = true
+mcp_enabled = true
+"#,
+        app = ctx.app_name
+    )
+}
+
+pub fn database_toml(ctx: &NewAppContext) -> String {
+    format!(
+        r#"url = "{url}"
+max_connections = 10
+min_connections = 1
+"#,
+        url = ctx.db.default_url(&ctx.app_name)
+    )
+}
+
+pub fn env_file(ctx: &NewAppContext) -> String {
+    format!(
+        r#"FERRIK_ENV=development
+FERRIK_HOST=127.0.0.1
+FERRIK_PORT=3000
+DATABASE_URL={url}
+"#,
+        url = ctx.db.default_url(&ctx.app_name)
+    )
+}
+
+pub fn ferrik_manifest_json(ctx: &NewAppContext) -> String {
+    let manifest = serde_json::json!({
+        "app_name": ctx.app_name,
+        "version": "0.1.0",
+        "ferrik_protocol": "1.0",
+        "routes": [
+            { "method": "GET", "path": "/", "controller": "home_controller::index", "formats": ["html", "json", "ai"] },
+            { "method": "GET", "path": "/index.json", "controller": "home_controller::index", "formats": ["json"] },
+            { "method": "GET", "path": "/ai", "controller": "home_controller::index", "formats": ["ai"] },
+            { "method": "GET", "path": "/.well-known/ferrik-agent.json", "controller": "discovery", "formats": ["json"] }
+        ],
+        "models": [],
+        "mcp_tools": []
+    });
+    serde_json::to_string_pretty(&manifest).unwrap_or_else(|_| "{}".to_string()) + "\n"
+}
+
+pub fn ferrik_schema_json(ctx: &NewAppContext) -> String {
+    let schema = serde_json::json!({
+        "database_driver": ctx.db.as_str(),
+        "tables": []
+    });
+    serde_json::to_string_pretty(&schema).unwrap_or_else(|_| "{}".to_string()) + "\n"
+}
+
+pub fn gitignore() -> String {
+    r#"/target
+**/*.rs.bk
+storage/*.sqlite3
+storage/*.sqlite3-shm
+storage/*.sqlite3-wal
+.env
+"#
+    .to_string()
+}
+
+pub fn styles_css() -> String {
+    r#"/* Minimal semantic CSS for Ferrik Zero-JS views */
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.6;
+}
+
+body {
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem;
+}
+
+header, footer {
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  padding-bottom: 1rem;
+  margin-bottom: 2rem;
+}
+
+footer {
+  border-bottom: none;
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  margin-top: 3rem;
+  padding-top: 1rem;
+  font-size: 0.9rem;
+}
+
+nav {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+}
+
+th, td {
+  text-align: left;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+
+form {
+  display: grid;
+  gap: 1rem;
+  max-width: 36rem;
+}
+
+label {
+  display: grid;
+  gap: 0.25rem;
+  font-weight: 600;
+}
+
+input, textarea, select, button {
+  font: inherit;
+  padding: 0.5rem 0.75rem;
+}
+
+section[role="alert"] {
+  border: 1px solid #c62828;
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+}
+"#
+    .to_string()
+}
+
+pub fn src_main_rs(ctx: &NewAppContext) -> String {
+    format!(
+        r#"//! Application entrypoint: loads configuration, initializes database & migrations, and starts Axum.
+
+use ferrik::config::{{AppConfig, DatabaseConfig}};
+use ferrik::db;
+use migration::{{Migrator, MigratorTrait}};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {{
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
+    let app_config = AppConfig::load()?;
+    let db_config = DatabaseConfig::load()?;
+
+    let conn = db::connect_with_config(&db_config).await?;
+    Migrator::up(&conn, None).await?;
+
+    let addr = app_config.bind_addr();
+    let base_url = format!("http://{{}}", addr);
+    let router = {app}::build_router(conn, app_config.clone());
+
+    println!(
+        "Ferrik v{{}} running in {{}} mode",
+        ferrik::VERSION,
+        app_config.environment
+    );
+    println!("-> Human Web UI:    {{}}", base_url);
+    println!("-> JSON API:        {{}}/index.json", base_url);
+    println!("-> AI Agent Entry:  {{}}/ai", base_url);
+    println!("-> Agent Manifest:  {{}}/.well-known/ferrik-agent.json", base_url);
+
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    axum::serve(listener, router).await?;
+    Ok(())
+}}
+"#,
+        app = ctx.app_name
+    )
+}
+
+pub fn src_lib_rs() -> String {
+    r#"//! Application library exports for runtime execution and `ferrik::testing::TestApp`.
+
+pub mod controllers;
+pub mod errors;
+pub mod models;
+pub mod routes;
+pub mod views;
+
+use axum::Router;
+use ferrik::config::AppConfig;
+use sea_orm::DatabaseConnection;
+
+/// Shared application state injected into Axum handlers.
+#[derive(Clone)]
+pub struct AppState {
+    pub db: DatabaseConnection,
+    pub config: AppConfig,
+}
+
+/// Constructs the complete Axum router for this application.
+pub fn build_router(db: DatabaseConnection, config: AppConfig) -> Router {
+    let state = AppState { db, config };
+    routes::register(state)
+}
+"#
+    .to_string()
+}
+
+pub fn src_routes_rs() -> String {
+    r#"//! Central route registry for HTML, JSON, `.ai`, and AI discovery endpoints.
+
+use axum::routing::get;
+use axum::Router;
+use ferrik::discovery::{discovery_router, AgentManifest};
+use tower_http::services::ServeDir;
+
+use crate::controllers::home_controller;
+use crate::AppState;
+
+/// Registers all application routes and AI discovery endpoints.
+pub fn register(state: AppState) -> Router {
+    let manifest = AgentManifest::new(state.config.name.clone(), env!("CARGO_PKG_VERSION"));
+
+    Router::new()
+        .route("/", get(home_controller::index))
+        .route("/index.html", get(home_controller::index))
+        .route("/index.json", get(home_controller::index))
+        .route("/ai", get(home_controller::index))
+        .merge(discovery_router(manifest))
+        .nest_service("/public", ServeDir::new("public"))
+        .with_state(state)
+}
+"#
+    .to_string()
+}
+
+pub fn src_errors_rs() -> String {
+    r#"//! Application error aliases delegating to `ferrik::error`.
+
+pub use ferrik::error::{AppError, FormattedError};
+"#
+    .to_string()
+}
+
+pub fn src_controllers_mod_rs() -> String {
+    r#"pub mod home_controller;
+"#
+    .to_string()
+}
+
+pub fn src_controllers_home_rs() -> String {
+    r#"//! Default root controller serving `/`, `/index.json`, and `/ai`.
+
+use axum::extract::State;
+use ferrik::prelude::*;
+
+use crate::views::home::HomeIndexTemplate;
+use crate::AppState;
+
+#[derive(Debug, Serialize)]
+pub struct HomeStatus {
+    pub status: &'static str,
+    pub framework: &'static str,
+    pub version: &'static str,
+    pub database: &'static str,
+}
+
+/// Handles `GET /`, `GET /index.html`, `GET /index.json`, and `GET /ai`.
+pub async fn index(
+    State(state): State<AppState>,
+    Format(format): Format,
+) -> Result<ActionResponse<HomeStatus>, AppError> {
+    let db_status = if state.db.ping().await.is_ok() {
+        "connected"
+    } else {
+        "disconnected"
+    };
+
+    let payload = HomeStatus {
+        status: "ok",
+        framework: "ferrik",
+        version: ferrik::VERSION,
+        database: db_status,
+    };
+
+    let template = HomeIndexTemplate {
+        app_name: state.config.name.clone(),
+        version: ferrik::VERSION.to_string(),
+        database: db_status.to_string(),
+    };
+
+    ActionResponse::new(format, payload)
+        .with_title(format!("Welcome to {}", state.config.name))
+        .with_canonical_url("/")
+        .with_ai_alternate("/ai")
+        .with_template(&template)?
+        .with_action(ActionAffordance::new(
+            "inspect_manifest",
+            "GET",
+            "/.well-known/ferrik-agent.json",
+            "Retrieve the machine-readable Ferrik Agent Manifest",
+        ))
+        .with_action(ActionAffordance::new(
+            "health_check",
+            "GET",
+            "/index.json",
+            "Check application and database status as JSON",
+        ))
+        .into_ok()
+}
+
+trait IntoOk: Sized {
+    fn into_ok(self) -> Result<Self, AppError> {
+        Ok(self)
+    }
+}
+
+impl<T: Serialize> IntoOk for ActionResponse<T> {}
+"#
+    .to_string()
+}
+
+pub fn src_models_mod_rs() -> String {
+    r#"//! Database models and input DTOs.
+"#
+    .to_string()
+}
+
+pub fn src_views_mod_rs() -> String {
+    r#"pub mod home;
+"#
+    .to_string()
+}
+
+pub fn src_views_home_rs() -> String {
+    r#"//! Askama view templates for `HomeController`.
+
+use askama::Template;
+
+#[derive(Template)]
+#[template(path = "home/index.html")]
+pub struct HomeIndexTemplate {
+    pub app_name: String,
+    pub version: String,
+    pub database: String,
+}
+"#
+    .to_string()
+}
+
+pub fn template_layout_application_html() -> String {
+    r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Ferrik{% endblock %}</title>
+  <link rel="stylesheet" href="/public/styles.css">
+  <link rel="agent-manifest" href="/.well-known/ferrik-agent.json">
+  <link rel="alternate" type="text/markdown" href="/ai">
+</head>
+<body>
+  <header>
+    <nav aria-label="Primary">
+      <a href="/">Home</a>
+      <a href="/index.json">JSON API</a>
+      <a href="/ai">AI View</a>
+      <a href="/.well-known/ferrik-agent.json">Agent Manifest</a>
+    </nav>
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+  <footer>
+    <p>Powered by Ferrik — AI-first full-stack MVC web framework in Rust.</p>
+  </footer>
+</body>
+</html>
+"#
+    .to_string()
+}
+
+pub fn template_shared_errors_html() -> String {
+    r#"{% if !errors.is_empty() %}
+<section role="alert" aria-label="Validation errors">
+  <h2>Please fix the following errors:</h2>
+  <ul>
+    {% for error in errors %}
+    <li>{{ error }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+"#
+    .to_string()
+}
+
+pub fn template_home_index_html() -> String {
+    r#"{% extends "layouts/application.html" %}
+
+{% block title %}{{ app_name }} — Ferrik{% endblock %}
+
+{% block content %}
+<article>
+  <h1>Welcome to {{ app_name }}</h1>
+  <p>Your Ferrik v{{ version }} application is up and running.</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Component</th>
+        <th>Status / Endpoint</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Framework</td>
+        <td>Ferrik v{{ version }}</td>
+      </tr>
+      <tr>
+        <td>Database</td>
+        <td>{{ database }}</td>
+      </tr>
+      <tr>
+        <td>JSON API</td>
+        <td><a href="/index.json">/index.json</a></td>
+      </tr>
+      <tr>
+        <td>AI Entrypoint</td>
+        <td><a href="/ai">/ai</a></td>
+      </tr>
+      <tr>
+        <td>Agent Manifest</td>
+        <td><a href="/.well-known/ferrik-agent.json">/.well-known/ferrik-agent.json</a></td>
+      </tr>
+    </tbody>
+  </table>
+</article>
+{% endblock %}
+"#
+    .to_string()
+}
+
+pub fn tests_home_test_rs(ctx: &NewAppContext) -> String {
+    format!(
+        r#"//! Auto-generated integration tests for `HomeController` and AI discovery endpoints.
+
+use ferrik::config::AppConfig;
+use ferrik::testing::TestApp;
+use migration::{{Migrator, MigratorTrait}};
+use serde_json::Value;
+
+async fn spawn_app() -> TestApp {{
+    TestApp::spawn_with(|db| async move {{
+        Migrator::up(&db, None).await.expect("migrations failed");
+        let config = AppConfig {{
+            name: "{app}".to_string(),
+            ..AppConfig::default()
+        }};
+        {app}::build_router(db, config)
+    }})
+    .await
+}}
+
+#[tokio::test]
+async fn home_renders_html_with_discovery_links() {{
+    let app = spawn_app().await;
+
+    app.get_html("/")
+        .await
+        .assert_ok()
+        .assert_contains("Welcome to {app}")
+        .assert_contains("rel=\"agent-manifest\"")
+        .assert_header_contains("link", "/.well-known/ferrik-agent.json")
+        .assert_header_contains("link", "/ai");
+}}
+
+#[tokio::test]
+async fn home_renders_json_status() {{
+    let app = spawn_app().await;
+
+    let payload: Value = app.get_json("/index.json").await.assert_ok().json();
+    assert_eq!(payload["status"], "ok");
+    assert_eq!(payload["framework"], "ferrik");
+    assert_eq!(payload["version"], ferrik::VERSION);
+    assert_eq!(payload["database"], "connected");
+}}
+
+#[tokio::test]
+async fn home_renders_ai_markdown_with_affordances() {{
+    let app = spawn_app().await;
+
+    app.get_ai("/ai")
+        .await
+        .assert_ok()
+        .assert_contains("canonical_url: /")
+        .assert_contains("| database | connected |")
+        .assert_has_action("inspect_manifest")
+        .assert_has_action("health_check");
+}}
+
+#[tokio::test]
+async fn well_known_agent_manifest_is_valid() {{
+    let app = spawn_app().await;
+
+    let manifest: Value = app
+        .get_json("/.well-known/ferrik-agent.json")
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(manifest["ferrik_protocol"], "1.0");
+    assert_eq!(manifest["app_name"], "{app}");
+    assert_eq!(manifest["ai_entrypoint"], "/ai");
+}}
+"#,
+        app = ctx.app_name
+    )
+}
+
+pub fn readme_md(ctx: &NewAppContext) -> String {
+    format!(
+        r#"# {app}
+
+A full-stack, AI-first web application built with **Ferrik**.
+
+## Quickstart
+
+```bash
+ferrik serve
+```
+
+Endpoints:
+- Human Web UI: `http://127.0.0.1:3000/`
+- JSON API: `http://127.0.0.1:3000/index.json`
+- AI Agent Entry: `http://127.0.0.1:3000/ai`
+- Agent Manifest: `http://127.0.0.1:3000/.well-known/ferrik-agent.json`
+
+## Running Tests
+
+```bash
+cargo test
+```
+"#,
+        app = ctx.app_name
+    )
+}

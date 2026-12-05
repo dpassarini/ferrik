@@ -1,0 +1,47 @@
+//! Core runtime for the Ferrik web framework.
+//!
+//! Provides the triple-response engine (`ActionResponse<T>`), AI discovery protocol,
+//! multi-database SeaORM helpers, unified error handling, and the `testing` harness.
+
+pub mod config;
+pub mod db;
+pub mod discovery;
+pub mod error;
+pub mod response;
+pub mod testing;
+
+/// Framework version string.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Re-exports of commonly used crates and Ferrik primitives.
+pub mod prelude {
+    pub use crate::config::{AppConfig, DatabaseConfig};
+    pub use crate::db;
+    pub use crate::discovery::{
+        discovery_link_header, discovery_router, AgentEndpoint, AgentManifest,
+    };
+    pub use crate::error::{AppError, FormattedError};
+    pub use crate::response::{ActionAffordance, ActionResponse, Format, ResponseFormat};
+    pub use askama::Template;
+    pub use axum::http::StatusCode;
+    pub use axum::response::IntoResponse;
+    pub use axum::routing::{delete, get, post, put};
+    pub use axum::Router;
+    pub use schemars::JsonSchema;
+    pub use serde::{Deserialize, Serialize};
+    pub use validator::Validate;
+}
+
+pub use askama;
+pub use askama_axum;
+pub use axum;
+pub use schemars;
+pub use sea_orm;
+pub use serde;
+pub use serde_json;
+pub use tokio;
+pub use tower;
+pub use tower_http;
+pub use tracing;
+pub use tracing_subscriber;
+pub use validator;
