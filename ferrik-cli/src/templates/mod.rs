@@ -372,6 +372,7 @@ pub mod errors;
 pub mod models;
 pub mod routes;
 pub mod views;
+// ferrik:lib_mods
 
 use axum::Router;
 use ferrik::config::AppConfig;
@@ -399,6 +400,7 @@ pub fn src_routes_rs() -> String {
 use axum::routing::{get, post};
 use axum::Router;
 use ferrik::discovery::{discovery_router, AgentEndpoint, AgentManifest};
+use ferrik::mcp::{mcp_router, McpServer};
 use ferrik::response::ActionAffordance;
 use tower_http::services::ServeDir;
 
@@ -406,11 +408,13 @@ use crate::controllers::home_controller;
 // ferrik:controller_imports
 use crate::AppState;
 
-/// Registers all application routes and AI discovery endpoints.
+/// Registers all application routes, AI discovery endpoints, and the native `/mcp` server.
 #[allow(unused_imports, unused_mut)]
 pub fn register(state: AppState) -> Router {
     let mut manifest = AgentManifest::new(state.config.name.clone(), env!("CARGO_PKG_VERSION"));
     // ferrik:manifest
+
+    let mcp_server = McpServer::from_manifest(&manifest);
 
     let mut router = Router::new()
         .route("/", get(home_controller::index))
@@ -421,6 +425,7 @@ pub fn register(state: AppState) -> Router {
 
     router
         .merge(discovery_router(manifest))
+        .merge(mcp_router(mcp_server))
         .nest_service("/public", ServeDir::new("public"))
         .with_state(state)
 }

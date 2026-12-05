@@ -3,11 +3,13 @@
 //! Provides the triple-response engine (`ActionResponse<T>`), AI discovery protocol,
 //! multi-database SeaORM helpers, unified error handling, and the `testing` harness.
 
+pub mod auth;
 pub mod config;
 pub mod db;
 pub mod discovery;
 pub mod error;
 pub mod extract;
+pub mod mcp;
 pub mod response;
 pub mod testing;
 
@@ -16,6 +18,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Re-exports of commonly used crates and Ferrik primitives.
 pub mod prelude {
+    pub use crate::auth::{
+        generate_agent_key, hash_agent_key, parse_scopes, AgentKeyStore, AgentPrincipal, AuthActor,
+        HasAgentKeyStore, OAuthTokenRequest, OAuthTokenResponse, UserSession, AGENT_KEY_PREFIX,
+    };
     pub use crate::config::{AppConfig, DatabaseConfig};
     pub use crate::db;
     pub use crate::discovery::{
@@ -25,6 +31,7 @@ pub mod prelude {
     pub use crate::extract::{
         deserialize_bool_from_anything, validation_errors_to_vec, ActionInput,
     };
+    pub use crate::mcp::{mcp_router, McpServer};
     pub use crate::response::{ActionAffordance, ActionResponse, Format, ResponseFormat};
     pub use askama::Template;
     pub use axum::http::StatusCode;

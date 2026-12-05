@@ -38,6 +38,17 @@ pub enum Commands {
 
     /// Run the application test suite (with optional LLVM coverage).
     Test(TestArgs),
+
+    /// Start the native Model Context Protocol (MCP) server.
+    Mcp(McpArgs),
+
+    /// Create a new scoped Agent API key (`ferrik_ak_...`).
+    #[command(name = "agent:create-key")]
+    AgentCreateKey(AgentCreateKeyArgs),
+
+    /// Revoke an active Agent API key by ID.
+    #[command(name = "agent:revoke-key")]
+    AgentRevokeKey(AgentRevokeKeyArgs),
 }
 
 /// Supported database drivers for `ferrik new --db`.
@@ -123,6 +134,21 @@ pub enum GenerateCommand {
 
     /// Generate a full-stack RESTful resource (model, migration, controller, Askama views, routes, tests).
     Scaffold(ModelGenArgs),
+
+    /// Generate scoped AI Agent API key authentication (`agent_keys`, `AuthActor`, `/ai/auth/*`).
+    #[command(name = "agent_auth")]
+    AgentAuth(AgentAuthGenArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AgentAuthGenArgs {
+    /// Skip generating `tests/agent_auth_test.rs`.
+    #[arg(long)]
+    pub skip_tests: bool,
+
+    /// Target Ferrik project directory (defaults to current working directory).
+    #[arg(long)]
+    pub project_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -198,6 +224,43 @@ pub struct TestArgs {
     /// Collect line/region coverage using `cargo llvm-cov`.
     #[arg(long)]
     pub coverage: bool,
+
+    /// Target Ferrik project directory (defaults to current working directory).
+    #[arg(long)]
+    pub project_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    #[command(subcommand)]
+    pub action: McpCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum McpCommand {
+    /// Serve MCP JSON-RPC 2.0 over stdio.
+    Serve(ProjectPathArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AgentCreateKeyArgs {
+    /// Human-readable agent name (e.g. `ci-agent`).
+    #[arg(long)]
+    pub name: String,
+
+    /// Comma-separated scopes (e.g. `agent:read,posts:write`).
+    #[arg(long)]
+    pub scopes: String,
+
+    /// Target Ferrik project directory (defaults to current working directory).
+    #[arg(long)]
+    pub project_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct AgentRevokeKeyArgs {
+    /// Numeric ID of the agent key to revoke.
+    pub id: i32,
 
     /// Target Ferrik project directory (defaults to current working directory).
     #[arg(long)]

@@ -1,3 +1,4 @@
+pub mod agent_auth;
 pub mod controller;
 pub mod fields;
 pub mod metadata;

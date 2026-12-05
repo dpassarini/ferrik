@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use crate::cli::{GenerateArgs, GenerateCommand};
 use crate::commands::serve::validate_project_root;
-use crate::generators::{controller, fields::parse_fields, model, scaffold};
+use crate::generators::{agent_auth, controller, fields::parse_fields, model, scaffold};
 
 #[derive(Debug, Serialize)]
 struct GenerateOutput {
@@ -67,6 +67,20 @@ pub fn run(args: GenerateArgs, json_output: bool) -> Result<()> {
                     status: "ok",
                     command: "generate scaffold".to_string(),
                     name: res.model_name,
+                    files_created: res.files_created,
+                    files_modified: res.files_modified,
+                },
+            )
+        }
+        GenerateCommand::AgentAuth(a) => {
+            let root = resolve_root(a.project_dir)?;
+            let res = agent_auth::generate(&root, a.skip_tests)?;
+            emit_output(
+                json_output,
+                GenerateOutput {
+                    status: "ok",
+                    command: "generate agent_auth".to_string(),
+                    name: "agent_auth".to_string(),
                     files_created: res.files_created,
                     files_modified: res.files_modified,
                 },
