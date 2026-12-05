@@ -20,7 +20,8 @@ impl NewAppContext {
                 feature
             ),
             None => format!(
-                "ferrik = {{ package = \"ferrik-core\", version = \"0.1.0\", default-features = false, features = [\"{}\"] }}",
+                "ferrik = {{ package = \"ferrik-core\", version = \"{}\", default-features = false, features = [\"{}\"] }}",
+                env!("CARGO_PKG_VERSION"),
                 feature
             ),
         };
