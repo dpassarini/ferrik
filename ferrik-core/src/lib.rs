@@ -34,6 +34,7 @@ pub mod prelude {
     pub use crate::mcp::{mcp_router, McpServer};
     pub use crate::response::{ActionAffordance, ActionResponse, Format, ResponseFormat};
     pub use askama::Template;
+    pub use async_trait::async_trait;
     pub use axum::http::StatusCode;
     pub use axum::response::IntoResponse;
     pub use axum::routing::{delete, get, post, put};
@@ -44,7 +45,7 @@ pub mod prelude {
 }
 
 pub use askama;
-pub use askama_axum;
+pub use async_trait;
 pub use axum;
 pub use chrono;
 pub use rust_decimal;

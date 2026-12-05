@@ -3,7 +3,6 @@
 //! Allows a single controller action to accept both `application/json` and
 //! `application/x-www-form-urlencoded` (HTML form) payloads into the same `InputDTO`.
 
-use axum::async_trait;
 use axum::extract::{Form, FromRequest, Json, Request};
 use axum::http::header;
 use serde::de::DeserializeOwned;
@@ -18,7 +17,6 @@ use crate::response::Format;
 #[derive(Debug, Clone)]
 pub struct ActionInput<T>(pub T);
 
-#[async_trait]
 impl<S, T> FromRequest<S> for ActionInput<T>
 where
     S: Send + Sync,

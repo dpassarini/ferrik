@@ -55,21 +55,20 @@ edition = "2021"
 [dependencies]
 {ferrik_dep}
 migration = {{ path = "migration" }}
-askama = {{ version = "0.12", features = ["with-axum"] }}
-askama_axum = "0.4"
-axum = "0.7"
+askama = "0.16"
+axum = "0.8"
 chrono = {{ version = "0.4", features = ["serde"] }}
 rust_decimal = {{ version = "1.36", features = ["serde-with-str"] }}
-schemars = {{ version = "0.8", features = ["chrono", "rust_decimal"] }}
-sea-orm = {{ version = "1.1", default-features = false, features = ["runtime-tokio-rustls", "macros", "with-chrono", "with-rust_decimal", "{sqlx_feat}"] }}
-sea-orm-migration = {{ version = "1.1", default-features = false, features = ["runtime-tokio-rustls", "{sqlx_feat}"] }}
+schemars = {{ version = "1.2", features = ["chrono04", "rust_decimal1"] }}
+sea-orm = {{ version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "macros", "with-chrono", "with-rust_decimal", "{sqlx_feat}"] }}
+sea-orm-migration = {{ version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "{sqlx_feat}"] }}
 serde = {{ version = "1.0", features = ["derive"] }}
 serde_json = "1.0"
 tokio = {{ version = "1.40", features = ["full"] }}
-tower-http = {{ version = "0.6", features = ["fs", "trace"] }}
+tower-http = {{ version = "0.7", features = ["fs", "trace"] }}
 tracing = "0.1"
 tracing-subscriber = {{ version = "0.3", features = ["env-filter"] }}
-validator = {{ version = "0.18", features = ["derive"] }}
+validator = {{ version = "0.21", features = ["derive"] }}
 "#,
         app = ctx.app_name,
         ferrik_dep = ctx.ferrik_core_dep,
@@ -95,7 +94,7 @@ path = "src/main.rs"
 
 [dependencies]
 dotenvy = "0.15"
-sea-orm-migration = {{ version = "1.1", default-features = false, features = ["runtime-tokio-rustls", "{sqlx_feat}"] }}
+sea-orm-migration = {{ version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "{sqlx_feat}"] }}
 tokio = {{ version = "1.40", features = ["macros", "rt-multi-thread"] }}
 "#,
         sqlx_feat = ctx.migration_sqlx_feature(),

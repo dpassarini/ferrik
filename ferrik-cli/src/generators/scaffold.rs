@@ -107,10 +107,10 @@ pub fn generate(
     let manifest_snippet = format!(
         r#"manifest = manifest
         .with_endpoint(AgentEndpoint::new("{plural}_index", "GET", "/{plural}.ai", "List all {plural}"))
-        .with_endpoint(AgentEndpoint::new("{plural}_show", "GET", "/{plural}/:id.ai", "Show a single {singular}"))
+        .with_endpoint(AgentEndpoint::new("{plural}_show", "GET", "/{plural}/{{id}}.ai", "Show a single {singular}"))
         .with_action(ActionAffordance::with_schema::<crate::models::{singular}::InputDTO>("create_{singular}", "POST", "/{plural}", "Create a new {singular}"))
-        .with_action(ActionAffordance::with_schema::<crate::models::{singular}::InputDTO>("update_{singular}", "PUT", "/{plural}/:id", "Update an existing {singular}"))
-        .with_action(ActionAffordance::new("delete_{singular}", "DELETE", "/{plural}/:id", "Delete a {singular}"));"#,
+        .with_action(ActionAffordance::with_schema::<crate::models::{singular}::InputDTO>("update_{singular}", "PUT", "/{plural}/{{id}}", "Update an existing {singular}"))
+        .with_action(ActionAffordance::new("delete_{singular}", "DELETE", "/{plural}/{{id}}", "Delete a {singular}"));"#,
         plural = plural,
         singular = singular,
     );
@@ -132,13 +132,13 @@ pub fn generate(
         .route("/{plural}/new.html", get({ctrl}::new_form))
         .route("/{plural}/new.ai", get({ctrl}::new_form))
         .route("/ai/{plural}/new", get({ctrl}::new_form))
-        .route("/{plural}/:id", get({ctrl}::show).put({ctrl}::update).post({ctrl}::update).delete({ctrl}::destroy))
-        .route("/ai/{plural}/:id", get({ctrl}::show).put({ctrl}::update).delete({ctrl}::destroy))
-        .route("/{plural}/:id/edit", get({ctrl}::edit_form))
-        .route("/{plural}/:id/edit.html", get({ctrl}::edit_form))
-        .route("/{plural}/:id/edit.ai", get({ctrl}::edit_form))
-        .route("/ai/{plural}/:id/edit", get({ctrl}::edit_form))
-        .route("/{plural}/:id/delete", post({ctrl}::destroy));"#,
+        .route("/{plural}/{{id}}", get({ctrl}::show).put({ctrl}::update).post({ctrl}::update).delete({ctrl}::destroy))
+        .route("/ai/{plural}/{{id}}", get({ctrl}::show).put({ctrl}::update).delete({ctrl}::destroy))
+        .route("/{plural}/{{id}}/edit", get({ctrl}::edit_form))
+        .route("/{plural}/{{id}}/edit.html", get({ctrl}::edit_form))
+        .route("/{plural}/{{id}}/edit.ai", get({ctrl}::edit_form))
+        .route("/ai/{plural}/{{id}}/edit", get({ctrl}::edit_form))
+        .route("/{plural}/{{id}}/delete", post({ctrl}::destroy));"#,
         plural = plural,
         ctrl = ctrl_module,
     );
@@ -172,25 +172,25 @@ pub fn generate(
         },
         ManifestRoute {
             method: "GET".into(),
-            path: format!("/{}/:id", plural),
+            path: format!("/{}/{{id}}", plural),
             controller: format!("{}::show", ctrl_module),
             formats: vec!["html".into(), "json".into(), "ai".into()],
         },
         ManifestRoute {
             method: "GET".into(),
-            path: format!("/{}/:id/edit", plural),
+            path: format!("/{}/{{id}}/edit", plural),
             controller: format!("{}::edit_form", ctrl_module),
             formats: vec!["html".into(), "ai".into()],
         },
         ManifestRoute {
             method: "PUT".into(),
-            path: format!("/{}/:id", plural),
+            path: format!("/{}/{{id}}", plural),
             controller: format!("{}::update", ctrl_module),
             formats: vec!["html".into(), "json".into(), "ai".into()],
         },
         ManifestRoute {
             method: "DELETE".into(),
-            path: format!("/{}/:id", plural),
+            path: format!("/{}/{{id}}", plural),
             controller: format!("{}::destroy", ctrl_module),
             formats: vec!["html".into(), "json".into(), "ai".into()],
         },
@@ -205,13 +205,13 @@ pub fn generate(
         ManifestMcpTool {
             name: format!("{}_update", plural),
             method: "PUT".into(),
-            path: format!("/{}/:id", plural),
+            path: format!("/{}/{{id}}", plural),
             description: format!("Update an existing {}", singular),
         },
         ManifestMcpTool {
             name: format!("{}_destroy", plural),
             method: "DELETE".into(),
-            path: format!("/{}/:id", plural),
+            path: format!("/{}/{{id}}", plural),
             description: format!("Delete a {}", singular),
         },
     ];

@@ -269,7 +269,6 @@ enum AgentKeys {
 fn render_auth_rs() -> String {
     r#"//! SeaORM-backed `AgentKeyStore` implementation for `AuthActor` extraction.
 
-use axum::async_trait;
 use ferrik::prelude::*;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter, Set};
 use std::sync::Arc;

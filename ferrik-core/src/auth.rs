@@ -1,7 +1,7 @@
 //! Agent-native authentication (`ferrik_ak_...` scoped API keys, `AuthActor` extractor,
 //! and OAuth2 Client Credentials handshake types).
 
-use axum::async_trait;
+use async_trait::async_trait;
 use axum::extract::FromRequestParts;
 use axum::http::header;
 use axum::http::request::Parts;
@@ -133,7 +133,6 @@ pub trait HasAgentKeyStore {
     fn agent_key_store(&self) -> Arc<dyn AgentKeyStore>;
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for AuthActor
 where
     S: HasAgentKeyStore + Send + Sync,

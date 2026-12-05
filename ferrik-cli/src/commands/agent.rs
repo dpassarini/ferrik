@@ -98,7 +98,7 @@ pub fn create_key(args: AgentCreateKeyArgs, json_output: bool) -> Result<()> {
             ],
         );
         let res = conn
-            .execute(stmt)
+            .execute_raw(stmt)
             .await
             .context("Failed to insert into agent_keys (did you run `ferrik generate agent_auth` and `ferrik db migrate`?)")?;
         Ok::<i64, anyhow::Error>(res.last_insert_id() as i64)
@@ -142,7 +142,7 @@ pub fn revoke_key(args: AgentRevokeKeyArgs, json_output: bool) -> Result<()> {
             [now.clone().into(), args.id.into()],
         );
         let res = conn
-            .execute(stmt)
+            .execute_raw(stmt)
             .await
             .context("Failed to revoke key in agent_keys")?;
         Ok::<u64, anyhow::Error>(res.rows_affected())

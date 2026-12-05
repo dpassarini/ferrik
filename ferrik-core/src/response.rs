@@ -1,7 +1,6 @@
 //! Triple-response engine (`ActionResponse<T>`) supporting HTML (Askama), JSON, and AI Markdown.
 
 use askama::Template;
-use axum::async_trait;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{header, HeaderValue, StatusCode};
@@ -65,7 +64,6 @@ impl Format {
     }
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for Format
 where
     S: Send + Sync,
