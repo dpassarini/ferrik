@@ -5,7 +5,7 @@ use chrono::Utc;
 use ferrik_core::auth::generate_agent_key;
 use ferrik_core::config::DatabaseConfig;
 use ferrik_core::db;
-use sea_orm::{ConnectionTrait, Statement};
+use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +20,6 @@ pub struct CreateKeyOutput {
     pub name: String,
     pub scopes: String,
     pub api_key: String,
-    pub key_hash: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -31,7 +30,7 @@ pub struct RevokeKeyOutput {
     pub revoked_at: String,
 }
 
-fn resolve_database_url(root: &Path) -> Result<String> {
+pub(crate) fn resolve_database_url(root: &Path) -> Result<String> {
     let env_path = root.join(".env");
     if env_path.exists() {
         if let Ok(content) = std::fs::read_to_string(&env_path) {
@@ -88,20 +87,43 @@ pub fn create_key(args: AgentCreateKeyArgs, json_output: bool) -> Result<()> {
             .await
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
         let backend = conn.get_database_backend();
-        let stmt = Statement::from_sql_and_values(
-            backend,
-            "INSERT INTO agent_keys (name, key_hash, scopes) VALUES (?, ?, ?)",
-            [
-                args.name.clone().into(),
-                key_hash.clone().into(),
-                args.scopes.clone().into(),
-            ],
-        );
-        let res = conn
-            .execute_raw(stmt)
-            .await
-            .context("Failed to insert into agent_keys (did you run `ferrik generate agent_auth` and `ferrik db migrate`?)")?;
-        Ok::<i64, anyhow::Error>(res.last_insert_id() as i64)
+        let id = match backend {
+            DatabaseBackend::Postgres => {
+                let stmt = Statement::from_sql_and_values(
+                    backend,
+                    "INSERT INTO agent_keys (name, key_hash, scopes) VALUES ($1, $2, $3) RETURNING id",
+                    [
+                        args.name.clone().into(),
+                        key_hash.clone().into(),
+                        args.scopes.clone().into(),
+                    ],
+                );
+                let row = conn
+                    .query_one_raw(stmt)
+                    .await
+                    .context("Failed to insert into agent_keys (did you run `ferrik generate agent_auth` and `ferrik db migrate`?)")?
+                    .context("INSERT INTO agent_keys RETURNING id returned no row")?;
+                let id_i32: i32 = row.try_get("", "id")?;
+                i64::from(id_i32)
+            }
+            _ => {
+                let stmt = Statement::from_sql_and_values(
+                    backend,
+                    "INSERT INTO agent_keys (name, key_hash, scopes) VALUES (?, ?, ?)",
+                    [
+                        args.name.clone().into(),
+                        key_hash.clone().into(),
+                        args.scopes.clone().into(),
+                    ],
+                );
+                let res = conn
+                    .execute_raw(stmt)
+                    .await
+                    .context("Failed to insert into agent_keys (did you run `ferrik generate agent_auth` and `ferrik db migrate`?)")?;
+                res.last_insert_id() as i64
+            }
+        };
+        Ok::<i64, anyhow::Error>(id)
     })?;
 
     let out = CreateKeyOutput {
@@ -111,7 +133,6 @@ pub fn create_key(args: AgentCreateKeyArgs, json_output: bool) -> Result<()> {
         name: args.name,
         scopes: args.scopes,
         api_key: raw_key,
-        key_hash,
     };
 
     if json_output {
@@ -128,7 +149,8 @@ pub fn create_key(args: AgentCreateKeyArgs, json_output: bool) -> Result<()> {
 pub fn revoke_key(args: AgentRevokeKeyArgs, json_output: bool) -> Result<()> {
     let root = resolve_root(args.project_dir)?;
     let db_url = resolve_database_url(&root)?;
-    let now = Utc::now().to_rfc3339();
+    let now_dt = Utc::now().fixed_offset();
+    let now = now_dt.to_rfc3339();
 
     let rt = tokio::runtime::Runtime::new()?;
     let affected = rt.block_on(async {
@@ -136,11 +158,13 @@ pub fn revoke_key(args: AgentRevokeKeyArgs, json_output: bool) -> Result<()> {
             .await
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
         let backend = conn.get_database_backend();
-        let stmt = Statement::from_sql_and_values(
-            backend,
-            "UPDATE agent_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
-            [now.clone().into(), args.id.into()],
-        );
+        let sql = match backend {
+            DatabaseBackend::Postgres => {
+                "UPDATE agent_keys SET revoked_at = $1 WHERE id = $2 AND revoked_at IS NULL"
+            }
+            _ => "UPDATE agent_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+        };
+        let stmt = Statement::from_sql_and_values(backend, sql, [now_dt.into(), args.id.into()]);
         let res = conn
             .execute_raw(stmt)
             .await

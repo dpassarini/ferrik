@@ -196,6 +196,11 @@ pub struct AgentTestClient<'a> {
 }
 
 impl<'a> AgentTestClient<'a> {
+    /// Returns the scopes configured on this test client (for assertion/test setup).
+    pub fn scopes(&self) -> &[String] {
+        &self.scopes
+    }
+
     /// Attaches a bearer Agent API Key (`ferrik_ak_...`) to requests made by this client.
     pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
         self.api_key = Some(key.into());
@@ -204,11 +209,9 @@ impl<'a> AgentTestClient<'a> {
 
     /// Sends an AI-mode `GET` request with agent headers.
     pub async fn get_ai(&self, path: &str) -> TestResponse {
-        let scopes_header = self.scopes.join(",");
         let mut headers = vec![
             (header::ACCEPT.as_str(), "text/markdown"),
             ("x-agent-mode", "true"),
-            ("x-agent-scopes", scopes_header.as_str()),
         ];
         let auth_val;
         if let Some(key) = &self.api_key {
@@ -232,11 +235,9 @@ impl<'a> AgentTestClient<'a> {
             }
         });
         let payload = serde_json::to_vec(&rpc).expect("Failed to serialize MCP payload");
-        let scopes_header = self.scopes.join(",");
         let mut headers = vec![
             (header::CONTENT_TYPE.as_str(), "application/json"),
             (header::ACCEPT.as_str(), "application/json"),
-            ("x-agent-scopes", scopes_header.as_str()),
         ];
         let auth_val;
         if let Some(key) = &self.api_key {
@@ -399,11 +400,19 @@ mod tests {
     #[tokio::test]
     async fn test_app_supports_html_json_ai_and_agent_clients() {
         let app = TestApp::spawn_with(|_db| async {
-            Router::new()
+            let manifest = crate::discovery::AgentManifest::new("demo_app", "0.1.0")
+                .with_action(ActionAffordance::new(
+                    "create_item",
+                    "POST",
+                    "/items",
+                    "Create an item",
+                ));
+            let mcp = crate::mcp::McpServer::from_manifest(&manifest);
+            let router = Router::new()
                 .route("/items", get(demo_handler).post(echo_json).put(echo_json))
                 .route("/items/1", delete(delete_item))
-                .route("/form", post(form_handler))
-                .route("/mcp", post(|Json(v): Json<Value>| async move { Json(v) }))
+                .route("/form", post(form_handler));
+            crate::mcp::mount_mcp(router, mcp)
         })
         .await;
 
@@ -451,10 +460,14 @@ mod tests {
         agent.get_ai("/items").await.assert_ok().assert_has_action("create_item");
 
         let mcp: Value = agent
-            .call_mcp_tool("items_create", serde_json::json!({ "name": "bot" }))
+            .call_mcp_tool("create_item", serde_json::json!({ "name": "bot" }))
             .await
             .assert_ok()
             .json();
-        assert_eq!(mcp["params"]["name"], "items_create");
+        assert_eq!(mcp["result"]["isError"], false);
+        assert!(mcp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("bot"));
     }
 }

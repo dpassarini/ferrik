@@ -1,13 +1,13 @@
 //! Generator for `ferrik generate scaffold <ModelName> <field:type...>`.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::fs;
 use std::path::Path;
 
 use crate::generators::fields::{pluralize, to_pascal_case, FieldSpec, FieldType};
 use crate::generators::metadata::{
     ensure_route_import, inject_before_marker, register_mod, register_test_mod,
-    upsert_manifest_routes_and_tools, ManifestMcpTool, ManifestRoute,
+    upsert_manifest_routes_and_tools, write_generated_file, ManifestMcpTool, ManifestRoute,
 };
 use crate::generators::model::{self, detect_crate_name};
 
@@ -27,9 +27,10 @@ pub fn generate(
     raw_name: &str,
     fields: &[FieldSpec],
     skip_tests: bool,
+    force: bool,
 ) -> Result<GeneratedScaffold> {
     // 1. Generate model + migration + schema/manifest model entry
-    let generated_model = model::generate(root, raw_name, fields, true)?;
+    let generated_model = model::generate(root, raw_name, fields, true, force)?;
     let singular = generated_model.snake_name.clone();
     let plural = pluralize(&singular);
     let model_name = generated_model.model_name.clone();
@@ -40,12 +41,11 @@ pub fn generate(
 
     // 2. Generate Askama view structs: src/views/<plural>.rs
     let views_rel = format!("src/views/{}.rs", plural);
-    fs::create_dir_all(root.join("src/views"))?;
-    fs::write(
-        root.join(&views_rel),
-        render_views_rs(&singular, &plural, &model_name, fields),
-    )
-    .with_context(|| format!("Failed to write {}", views_rel))?;
+    write_generated_file(
+        &root.join(&views_rel),
+        &render_views_rs(&singular, &plural, &model_name, fields),
+        force,
+    )?;
     files_created.push(views_rel);
 
     register_mod(&root.join("src/views/mod.rs"), &plural)?;
@@ -64,16 +64,17 @@ pub fn generate(
     ];
     for (filename, content) in template_files {
         let rel = format!("templates/{}/{}", plural, filename);
-        fs::write(root.join(&rel), content)?;
+        write_generated_file(&root.join(&rel), &content, force)?;
         files_created.push(rel);
     }
 
     // 4. Generate RESTful controller: src/controllers/<plural>_controller.rs
     let ctrl_module = format!("{}_controller", plural);
     let ctrl_rel = format!("src/controllers/{}.rs", ctrl_module);
-    fs::write(
-        root.join(&ctrl_rel),
-        render_scaffold_controller_rs(&singular, &plural, &model_name, &plural_pascal, fields),
+    write_generated_file(
+        &root.join(&ctrl_rel),
+        &render_scaffold_controller_rs(&singular, &plural, &model_name, &plural_pascal, fields),
+        force,
     )?;
     files_created.push(ctrl_rel);
 
@@ -145,7 +146,7 @@ pub fn generate(
     inject_before_marker(
         &routes_rs,
         "// ferrik:routes",
-        &format!(".route(\"/{}\"", plural),
+        &format!("{}::create", ctrl_module),
         &routes_snippet,
     )?;
     files_modified.push("src/routes.rs".to_string());
@@ -197,19 +198,19 @@ pub fn generate(
     ];
     let mcp_tools = vec![
         ManifestMcpTool {
-            name: format!("{}_create", plural),
+            name: format!("create_{}", singular),
             method: "POST".into(),
             path: format!("/{}", plural),
             description: format!("Create a new {}", singular),
         },
         ManifestMcpTool {
-            name: format!("{}_update", plural),
+            name: format!("update_{}", singular),
             method: "PUT".into(),
             path: format!("/{}/{{id}}", plural),
             description: format!("Update an existing {}", singular),
         },
         ManifestMcpTool {
-            name: format!("{}_destroy", plural),
+            name: format!("delete_{}", singular),
             method: "DELETE".into(),
             path: format!("/{}/{{id}}", plural),
             description: format!("Delete a {}", singular),
@@ -260,6 +261,15 @@ fn render_views_rs(
             default_fields.push_str(&format!("            {}: false,\n", col));
             from_model_fields.push_str(&format!("            {col}: m.{col},\n"));
             from_dto_fields.push_str(&format!("            {col}: d.{col},\n"));
+        } else if f.field_type == FieldType::DateTime {
+            form_fields.push_str(&format!("    pub {}: String,\n", col));
+            default_fields.push_str(&format!("            {}: String::new(),\n", col));
+            from_model_fields.push_str(&format!(
+                "            {col}: m.{col}.format(\"%Y-%m-%dT%H:%M\").to_string(),\n"
+            ));
+            from_dto_fields.push_str(&format!(
+                "            {col}: d.{col}.format(\"%Y-%m-%dT%H:%M\").to_string(),\n"
+            ));
         } else {
             form_fields.push_str(&format!("    pub {}: String,\n", col));
             default_fields.push_str(&format!("            {}: String::new(),\n", col));

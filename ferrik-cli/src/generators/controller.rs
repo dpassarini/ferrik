@@ -1,13 +1,13 @@
 //! Generator for `ferrik generate controller <Name> [actions...]`.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use std::fs;
 use std::path::Path;
 
 use crate::generators::fields::{is_valid_ident, to_pascal_case, to_snake_case};
 use crate::generators::metadata::{
     ensure_route_import, inject_before_marker, register_mod, register_test_mod,
-    upsert_manifest_routes_and_tools, ManifestRoute,
+    upsert_manifest_routes_and_tools, write_generated_file, ManifestRoute,
 };
 use crate::generators::model::detect_crate_name;
 
@@ -26,6 +26,7 @@ pub fn generate(
     raw_name: &str,
     raw_actions: &[String],
     skip_tests: bool,
+    force: bool,
 ) -> Result<GeneratedController> {
     let snake_name = to_snake_case(raw_name);
     if !is_valid_ident(&snake_name) {
@@ -50,12 +51,11 @@ pub fn generate(
 
     let ctrl_module = format!("{}_controller", snake_name);
     let ctrl_rel = format!("src/controllers/{}.rs", ctrl_module);
-    fs::create_dir_all(root.join("src/controllers"))?;
-    fs::write(
-        root.join(&ctrl_rel),
-        render_controller_rs(&snake_name, &actions),
-    )
-    .with_context(|| format!("Failed to write {}", ctrl_rel))?;
+    write_generated_file(
+        &root.join(&ctrl_rel),
+        &render_controller_rs(&snake_name, &actions),
+        force,
+    )?;
     files_created.push(ctrl_rel);
 
     register_mod(&root.join("src/controllers/mod.rs"), &ctrl_module)?;

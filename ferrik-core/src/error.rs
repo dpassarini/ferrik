@@ -1,11 +1,13 @@
 //! Unified error handling across HTML, JSON, and AI Markdown responses.
 
+use axum::extract::Request;
 use axum::http::{header, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::response::ResponseFormat;
+use crate::response::{Format, ResponseFormat};
 
 /// Core application error type returned by Ferrik controllers and services.
 #[derive(Debug, Error)]
@@ -47,43 +49,18 @@ struct JsonErrorPayload {
     errors: Option<Vec<String>>,
 }
 
-impl AppError {
-    /// Returns the HTTP status code associated with this error variant.
-    pub fn status_code(&self) -> StatusCode {
-        match self {
-            AppError::NotFound(_) => StatusCode::NOT_FOUND,
-            AppError::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            AppError::Forbidden(_) => StatusCode::FORBIDDEN,
-            AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
-            AppError::Database(_)
-            | AppError::Template(_)
-            | AppError::Config(_)
-            | AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
-        }
-    }
+#[derive(Debug, Clone)]
+struct PublicErrorInfo {
+    status: StatusCode,
+    message: String,
+    details: Option<Vec<String>>,
+}
 
-    /// Returns validation details if this is a validation error.
-    pub fn details(&self) -> Option<Vec<String>> {
-        match self {
-            AppError::Validation(errs) => Some(errs.clone()),
-            _ => None,
-        }
-    }
-
-    /// Wraps this error with a target response format so it renders appropriately.
-    pub fn with_format(self, format: ResponseFormat) -> FormattedError {
-        FormattedError {
-            format,
-            error: self,
-        }
-    }
-
-    /// Renders this error into an HTTP response for the given format.
-    pub fn into_format_response(self, format: ResponseFormat) -> Response {
-        let status = self.status_code();
-        let message = self.to_string();
-        let details = self.details();
+impl PublicErrorInfo {
+    fn into_format_response(self, format: ResponseFormat) -> Response {
+        let status = self.status;
+        let message = self.message;
+        let details = self.details;
 
         match format {
             ResponseFormat::Json => {
@@ -149,10 +126,91 @@ impl AppError {
     }
 }
 
+impl AppError {
+    /// Returns the HTTP status code associated with this error variant.
+    pub fn status_code(&self) -> StatusCode {
+        match self {
+            AppError::NotFound(_) => StatusCode::NOT_FOUND,
+            AppError::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            AppError::Forbidden(_) => StatusCode::FORBIDDEN,
+            AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            AppError::Database(_)
+            | AppError::Template(_)
+            | AppError::Config(_)
+            | AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    /// Returns a safe, public-facing error message without leaking internal details.
+    pub fn public_message(&self) -> String {
+        match self {
+            AppError::NotFound(_)
+            | AppError::Validation(_)
+            | AppError::Unauthorized(_)
+            | AppError::Forbidden(_)
+            | AppError::BadRequest(_) => self.to_string(),
+            AppError::Database(_)
+            | AppError::Template(_)
+            | AppError::Config(_)
+            | AppError::Internal(_) => {
+                tracing::error!(error = %self, "Internal server error");
+                "Internal server error".to_string()
+            }
+        }
+    }
+
+    /// Returns validation details if this is a validation error.
+    pub fn details(&self) -> Option<Vec<String>> {
+        match self {
+            AppError::Validation(errs) => Some(errs.clone()),
+            _ => None,
+        }
+    }
+
+    /// Wraps this error with a target response format so it renders appropriately.
+    pub fn with_format(self, format: ResponseFormat) -> FormattedError {
+        FormattedError {
+            format,
+            error: self,
+        }
+    }
+
+    /// Renders this error into an HTTP response for the given format.
+    pub fn into_format_response(self, format: ResponseFormat) -> Response {
+        let info = PublicErrorInfo {
+            status: self.status_code(),
+            message: self.public_message(),
+            details: self.details(),
+        };
+        info.into_format_response(format)
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        self.into_format_response(ResponseFormat::Json)
+        let info = PublicErrorInfo {
+            status: self.status_code(),
+            message: self.public_message(),
+            details: self.details(),
+        };
+        let mut resp = info.clone().into_format_response(ResponseFormat::Json);
+        resp.extensions_mut().insert(info);
+        resp
     }
+}
+
+/// Axum middleware that re-renders `AppError` responses using the request's negotiated
+/// [`ResponseFormat`] (HTML, JSON, or `.ai` Markdown).
+pub async fn format_errors_middleware(req: Request, next: Next) -> Response {
+    let format = Format::negotiate(req.uri().path(), req.headers());
+    let resp = next.run(req).await;
+    if format != ResponseFormat::Json {
+        if let Some(info) = resp.extensions().get::<PublicErrorInfo>().cloned() {
+            return info.into_format_response(format);
+        }
+    }
+    resp
 }
 
 /// An `AppError` bound to a specific [`ResponseFormat`] for format-aware rendering.

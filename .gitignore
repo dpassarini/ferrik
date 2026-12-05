@@ -1,4 +1,5 @@
 /target
+/bug_reports
 **/*.rs.bk
 *.sqlite3
 *.sqlite3-shm

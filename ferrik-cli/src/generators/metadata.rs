@@ -296,6 +296,20 @@ pub fn ensure_route_import(file_path: &Path, guards: &[&str], import_stmt: &str)
     )
 }
 
+/// Writes a newly generated source file, refusing to overwrite an existing file unless `force` is true.
+pub fn write_generated_file(path: &Path, content: &str, force: bool) -> Result<()> {
+    if path.exists() && !force {
+        bail!(
+            "Refusing to overwrite existing file '{}' (pass --force to overwrite)",
+            path.display()
+        );
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, content).with_context(|| format!("Failed to write {}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

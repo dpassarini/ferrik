@@ -31,7 +31,7 @@ pub fn run(args: GenerateArgs, json_output: bool) -> Result<()> {
         GenerateCommand::Model(m) => {
             let root = resolve_root(m.project_dir)?;
             let parsed_fields = parse_fields(&m.fields)?;
-            let res = model::generate(&root, &m.name, &parsed_fields, m.skip_tests)?;
+            let res = model::generate(&root, &m.name, &parsed_fields, m.skip_tests, m.force)?;
             emit_output(
                 json_output,
                 GenerateOutput {
@@ -45,7 +45,7 @@ pub fn run(args: GenerateArgs, json_output: bool) -> Result<()> {
         }
         GenerateCommand::Controller(c) => {
             let root = resolve_root(c.project_dir)?;
-            let res = controller::generate(&root, &c.name, &c.actions, c.skip_tests)?;
+            let res = controller::generate(&root, &c.name, &c.actions, c.skip_tests, c.force)?;
             emit_output(
                 json_output,
                 GenerateOutput {
@@ -60,7 +60,7 @@ pub fn run(args: GenerateArgs, json_output: bool) -> Result<()> {
         GenerateCommand::Scaffold(s) => {
             let root = resolve_root(s.project_dir)?;
             let parsed_fields = parse_fields(&s.fields)?;
-            let res = scaffold::generate(&root, &s.name, &parsed_fields, s.skip_tests)?;
+            let res = scaffold::generate(&root, &s.name, &parsed_fields, s.skip_tests, s.force)?;
             emit_output(
                 json_output,
                 GenerateOutput {
@@ -74,7 +74,7 @@ pub fn run(args: GenerateArgs, json_output: bool) -> Result<()> {
         }
         GenerateCommand::AgentAuth(a) => {
             let root = resolve_root(a.project_dir)?;
-            let res = agent_auth::generate(&root, a.skip_tests)?;
+            let res = agent_auth::generate(&root, a.skip_tests, a.force)?;
             emit_output(
                 json_output,
                 GenerateOutput {

@@ -298,15 +298,16 @@ impl<T: Serialize> ActionResponse<T> {
 impl<T: Serialize> IntoResponse for ActionResponse<T> {
     fn into_response(self) -> Response {
         match self.format {
-            ResponseFormat::Json => {
-                let body = serde_json::to_string(&self.data).unwrap_or_else(|_| "{}".to_string());
-                (
+            ResponseFormat::Json => match serde_json::to_string(&self.data) {
+                Ok(body) => (
                     self.status,
                     [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
                     body,
                 )
-                    .into_response()
-            }
+                    .into_response(),
+                Err(err) => AppError::Internal(format!("Failed to serialize JSON response: {}", err))
+                    .into_format_response(ResponseFormat::Json),
+            },
             ResponseFormat::Ai => {
                 let md = self.render_ai_markdown();
                 (
@@ -320,10 +321,11 @@ impl<T: Serialize> IntoResponse for ActionResponse<T> {
                 if let Some(location) = self.html_redirect {
                     return axum::response::Redirect::to(&location).into_response();
                 }
+                let escaped_title = escape_html_text(&self.title);
                 let html = self.html.clone().unwrap_or_else(|| {
                     format!(
                         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{}</title></head><body><main><h1>{}</h1></main></body></html>",
-                        self.title, self.title
+                        escaped_title, escaped_title
                     )
                 });
                 let link_header = discovery_link_header(&self.resolved_ai_alternate());
@@ -340,6 +342,14 @@ impl<T: Serialize> IntoResponse for ActionResponse<T> {
             }
         }
     }
+}
+
+fn escape_html_text(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// Converts a JSON value into compact, deterministic Markdown tables or lists.

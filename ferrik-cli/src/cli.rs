@@ -146,6 +146,10 @@ pub struct AgentAuthGenArgs {
     #[arg(long)]
     pub skip_tests: bool,
 
+    /// Overwrite existing generated files.
+    #[arg(long)]
+    pub force: bool,
+
     /// Target Ferrik project directory (defaults to current working directory).
     #[arg(long)]
     pub project_dir: Option<PathBuf>,
@@ -164,6 +168,10 @@ pub struct ModelGenArgs {
     #[arg(long)]
     pub skip_tests: bool,
 
+    /// Overwrite existing generated files.
+    #[arg(long)]
+    pub force: bool,
+
     /// Target Ferrik project directory (defaults to current working directory).
     #[arg(long)]
     pub project_dir: Option<PathBuf>,
@@ -180,6 +188,10 @@ pub struct ControllerGenArgs {
     /// Skip generating test files.
     #[arg(long)]
     pub skip_tests: bool,
+
+    /// Overwrite existing generated files.
+    #[arg(long)]
+    pub force: bool,
 
     /// Target Ferrik project directory (defaults to current working directory).
     #[arg(long)]

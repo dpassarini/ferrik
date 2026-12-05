@@ -1,13 +1,14 @@
 //! Generator for `ferrik generate agent_auth`.
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use chrono::Utc;
 use std::fs;
 use std::path::Path;
 
 use crate::generators::metadata::{
     ensure_route_import, inject_before_marker, load_schema, register_mod, save_schema,
-    upsert_manifest_routes_and_tools, ManifestRoute, SchemaColumn, SchemaTable,
+    upsert_manifest_routes_and_tools, write_generated_file, ManifestRoute, SchemaColumn,
+    SchemaTable,
 };
 use crate::generators::model::detect_crate_name;
 
@@ -19,44 +20,58 @@ pub struct GeneratedAgentAuth {
 
 /// Generates `AgentKey` model, migration, `HasAgentKeyStore` implementation,
 /// `/ai/auth/token` & `/ai/auth/me` endpoints, and `tests/agent_auth_test.rs`.
-pub fn generate(root: &Path, skip_tests: bool) -> Result<GeneratedAgentAuth> {
+pub fn generate(root: &Path, skip_tests: bool, force: bool) -> Result<GeneratedAgentAuth> {
     let mut files_created = Vec::new();
     let mut files_modified = Vec::new();
 
-    // 1. Model: src/models/agent_key.rs
     let model_rel = "src/models/agent_key.rs";
-    fs::create_dir_all(root.join("src/models"))?;
-    fs::write(root.join(model_rel), render_agent_key_model_rs())?;
+    let schema_before = load_schema(root)?;
+    let has_agent_keys_table = schema_before.tables.iter().any(|t| t.name == "agent_keys");
+    if !force && (root.join(model_rel).exists() || has_agent_keys_table) {
+        bail!(
+            "agent_auth is already generated in this project (pass --force to overwrite source files)"
+        );
+    }
+
+    // 1. Model: src/models/agent_key.rs
+    write_generated_file(&root.join(model_rel), &render_agent_key_model_rs(), force)?;
     files_created.push(model_rel.to_string());
 
     register_mod(&root.join("src/models/mod.rs"), "agent_key")?;
     files_modified.push("src/models/mod.rs".to_string());
 
-    // 2. Migration: migration/src/mYYYYMMDD_HHMMSS_create_agent_keys.rs
-    let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
-    let migration_mod = format!("m{}_create_agent_keys", timestamp);
-    let migration_rel = format!("migration/src/{}.rs", migration_mod);
-    fs::write(root.join(&migration_rel), render_agent_keys_migration_rs())?;
-    files_created.push(migration_rel);
-
+    // 2. Migration: migration/src/mYYYYMMDD_HHMMSS_create_agent_keys.rs (skip if already present)
     let migration_lib = root.join("migration/src/lib.rs");
-    inject_before_marker(
-        &migration_lib,
-        "// ferrik:migration_mods",
-        &format!("mod {};", migration_mod),
-        &format!("mod {};", migration_mod),
-    )?;
-    inject_before_marker(
-        &migration_lib,
-        "// ferrik:migrations",
-        &format!("{}::Migration", migration_mod),
-        &format!("Box::new({}::Migration),", migration_mod),
-    )?;
-    files_modified.push("migration/src/lib.rs".to_string());
+    let migration_lib_text = fs::read_to_string(&migration_lib).unwrap_or_default();
+    if !migration_lib_text.contains("_create_agent_keys") {
+        let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
+        let migration_mod = format!("m{}_create_agent_keys", timestamp);
+        let migration_rel = format!("migration/src/{}.rs", migration_mod);
+        write_generated_file(
+            &root.join(&migration_rel),
+            &render_agent_keys_migration_rs(),
+            force,
+        )?;
+        files_created.push(migration_rel);
+
+        inject_before_marker(
+            &migration_lib,
+            "// ferrik:migration_mods",
+            &format!("mod {};", migration_mod),
+            &format!("mod {};", migration_mod),
+        )?;
+        inject_before_marker(
+            &migration_lib,
+            "// ferrik:migrations",
+            &format!("{}::Migration", migration_mod),
+            &format!("Box::new({}::Migration),", migration_mod),
+        )?;
+        files_modified.push("migration/src/lib.rs".to_string());
+    }
 
     // 3. Auth store implementation: src/auth.rs + register in src/lib.rs
     let auth_rel = "src/auth.rs";
-    fs::write(root.join(auth_rel), render_auth_rs())?;
+    write_generated_file(&root.join(auth_rel), &render_auth_rs(), force)?;
     files_created.push(auth_rel.to_string());
 
     inject_before_marker(
@@ -69,7 +84,11 @@ pub fn generate(root: &Path, skip_tests: bool) -> Result<GeneratedAgentAuth> {
 
     // 4. Controller: src/controllers/agent_auth_controller.rs
     let ctrl_rel = "src/controllers/agent_auth_controller.rs";
-    fs::write(root.join(ctrl_rel), render_agent_auth_controller_rs())?;
+    write_generated_file(
+        &root.join(ctrl_rel),
+        &render_agent_auth_controller_rs(),
+        force,
+    )?;
     files_created.push(ctrl_rel.to_string());
 
     register_mod(
@@ -78,12 +97,17 @@ pub fn generate(root: &Path, skip_tests: bool) -> Result<GeneratedAgentAuth> {
     )?;
     files_modified.push("src/controllers/mod.rs".to_string());
 
-    // 5. Inject routes and auth schemes in src/routes.rs
+    // 5. Inject routes, auth schemes, and MCP key store in src/routes.rs
     let routes_rs = root.join("src/routes.rs");
     ensure_route_import(
         &routes_rs,
         &["axum::routing::post", "routing::{get, post}"],
         "use axum::routing::post;",
+    )?;
+    ensure_route_import(
+        &routes_rs,
+        &["HasAgentKeyStore"],
+        "use ferrik::auth::HasAgentKeyStore;",
     )?;
     inject_before_marker(
         &routes_rs,
@@ -96,6 +120,12 @@ pub fn generate(root: &Path, skip_tests: bool) -> Result<GeneratedAgentAuth> {
         "// ferrik:manifest",
         "oauth2_client_credentials",
         "manifest = manifest.with_auth_schemes(vec![\"bearer\".into(), \"api_key\".into(), \"oauth2_client_credentials\".into()]);",
+    )?;
+    inject_before_marker(
+        &routes_rs,
+        "// ferrik:mcp",
+        "with_key_store",
+        "mcp_server = mcp_server.with_key_store(state.agent_key_store());",
     )?;
     inject_before_marker(
         &routes_rs,
@@ -350,6 +380,13 @@ pub async fn token(
                 .with_format(ResponseFormat::Json)
         })?;
 
+    if req.client_id.trim() != principal.name {
+        return Err(
+            AppError::Unauthorized("Invalid client_id for agent credentials".into())
+                .with_format(ResponseFormat::Json),
+        );
+    }
+
     Ok(Json(OAuthTokenResponse {
         access_token: req.client_secret,
         token_type: "Bearer".to_string(),
@@ -476,6 +513,34 @@ async fn agent_auth_enforces_200_401_and_403() {{
         .json();
     assert_eq!(token_resp["token_type"], "Bearer");
     assert!(token_resp["scope"].as_str().unwrap().contains("agent:read"));
+
+    // Mismatched client_id -> 401
+    app.post_json(
+        "/ai/auth/token",
+        &serde_json::json!({{
+            "grant_type": "client_credentials",
+            "client_id": "wrong-agent",
+            "client_secret": read_key
+        }}),
+    )
+    .await
+    .assert_status(StatusCode::UNAUTHORIZED);
+
+    // Unauthenticated /mcp call -> JSON-RPC -32001
+    let unauth_mcp: Value = app
+        .post_json(
+            "/mcp",
+            &serde_json::json!({{
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {{}}
+            }}),
+        )
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(unauth_mcp["error"]["code"], -32001);
 }}
 "#,
         app = app_crate

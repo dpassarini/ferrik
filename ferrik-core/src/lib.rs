@@ -27,11 +27,12 @@ pub mod prelude {
     pub use crate::discovery::{
         discovery_link_header, discovery_router, AgentEndpoint, AgentManifest,
     };
-    pub use crate::error::{AppError, FormattedError};
+    pub use crate::error::{format_errors_middleware, AppError, FormattedError};
     pub use crate::extract::{
-        deserialize_bool_from_anything, validation_errors_to_vec, ActionInput,
+        deserialize_bool_from_anything, deserialize_datetime_from_anything,
+        validation_errors_to_vec, ActionInput,
     };
-    pub use crate::mcp::{mcp_router, McpServer};
+    pub use crate::mcp::{mcp_router, mount_mcp, McpServer};
     pub use crate::response::{ActionAffordance, ActionResponse, Format, ResponseFormat};
     pub use askama::Template;
     pub use async_trait::async_trait;

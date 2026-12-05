@@ -94,6 +94,31 @@ where
     }
 }
 
+/// Serde deserializer that accepts RFC 3339 timestamps as well as HTML
+/// `<input type="datetime-local">` values (`YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`,
+/// interpreted as UTC).
+pub fn deserialize_datetime_from_anything<'de, D>(
+    deserializer: D,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    let trimmed = raw.trim();
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(dt);
+    }
+    for fmt in ["%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return Ok(naive.and_utc().fixed_offset());
+        }
+    }
+    Err(serde::de::Error::custom(format!(
+        "invalid datetime value '{}': expected RFC3339 or YYYY-MM-DDTHH:MM",
+        raw
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

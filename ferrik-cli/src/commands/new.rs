@@ -44,11 +44,12 @@ pub fn validate_app_name(name: &str) -> Result<()> {
 /// or available alongside the `ferrik-cli` workspace during local development.
 pub fn resolve_ferrik_core_path(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = explicit {
-        return Some(path.to_path_buf());
+        return Some(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
     }
     if let Ok(env_path) = std::env::var("FERRIK_CORE_PATH") {
         if !env_path.is_empty() {
-            return Some(PathBuf::from(env_path));
+            let pb = PathBuf::from(env_path);
+            return Some(fs::canonicalize(&pb).unwrap_or(pb));
         }
     }
     if let Some(cli_dir) = option_env!("CARGO_MANIFEST_DIR") {

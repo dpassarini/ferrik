@@ -4,16 +4,20 @@
 //! controller actions as MCP Tools using `schemars`-generated JSON Schemas.
 //! Supports both local `stdio` transport (`ferrik mcp serve`) and remote `/mcp` HTTP/SSE.
 
-use axum::http::header;
+use axum::body::Body;
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
+use http_body_util::BodyExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::sync::Arc;
+use tower::ServiceExt;
 
+use crate::auth::{extract_raw_api_key, hash_agent_key, AgentKeyStore, AgentPrincipal};
 use crate::discovery::AgentManifest;
 
 /// MCP protocol version advertised during `initialize`.
@@ -62,7 +66,7 @@ impl JsonRpcResponse {
     pub fn err(id: Option<Value>, code: i32, message: impl Into<String>) -> Self {
         Self {
             jsonrpc: "2.0".to_string(),
-            id,
+            id: Some(id.unwrap_or(Value::Null)),
             result: None,
             error: Some(JsonRpcError {
                 code,
@@ -109,6 +113,8 @@ pub struct McpServer {
     pub tools: Vec<McpTool>,
     tool_handlers: HashMap<String, ToolHandler>,
     resource_handlers: HashMap<String, ResourceHandler>,
+    key_store: Option<Arc<dyn AgentKeyStore>>,
+    require_auth: bool,
 }
 
 impl McpServer {
@@ -142,7 +148,7 @@ impl McpServer {
                     json!({
                         "type": "object",
                         "properties": {},
-                        "additionalProperties": true
+                        "additionalProperties": false
                     })
                 }),
                 method: a.method.clone(),
@@ -157,7 +163,22 @@ impl McpServer {
             tools,
             tool_handlers: HashMap::new(),
             resource_handlers: HashMap::new(),
+            key_store: None,
+            require_auth: false,
         }
+    }
+
+    /// Configures an [`AgentKeyStore`] and enforces Agent API key authentication on `/mcp`.
+    pub fn with_key_store(mut self, store: Arc<dyn AgentKeyStore>) -> Self {
+        self.key_store = Some(store);
+        self.require_auth = true;
+        self
+    }
+
+    /// Controls whether `/mcp` requires a valid Agent API key.
+    pub fn with_auth_required(mut self, required: bool) -> Self {
+        self.require_auth = required;
+        self
     }
 
     /// Registers a custom synchronous handler for an MCP tool call.
@@ -232,19 +253,13 @@ impl McpServer {
             };
         }
 
-        let summary = format!(
-            "---\nuri: {}\nroute: {}\n---\n\n# {}\n\n{}\n",
-            resource.uri, resource.route_path, resource.name, resource.description
-        );
-        JsonRpcResponse::ok(
+        JsonRpcResponse::err(
             id,
-            json!({
-                "contents": [{
-                    "uri": resource.uri,
-                    "mimeType": resource.mime_type,
-                    "text": summary
-                }]
-            }),
+            -32002,
+            format!(
+                "No handler or HTTP router registered for MCP resource '{}'",
+                resource.uri
+            ),
         )
     }
 
@@ -283,23 +298,139 @@ impl McpServer {
             };
         }
 
-        let result_payload = json!({
-            "tool": tool.name,
-            "method": tool.method,
-            "path": tool.route_path,
-            "arguments": arguments,
-            "status": "dispatched"
-        });
-        JsonRpcResponse::ok(
+        JsonRpcResponse::err(
             id,
-            json!({
-                "content": [{
-                    "type": "text",
-                    "text": serde_json::to_string_pretty(&result_payload).unwrap_or_default()
-                }],
-                "isError": false
-            }),
+            -32601,
+            format!(
+                "No handler or HTTP router registered for MCP tool '{}'",
+                tool.name
+            ),
         )
+    }
+
+    async fn authenticate(&self, headers: &HeaderMap) -> Result<Option<AgentPrincipal>, JsonRpcError> {
+        if !self.require_auth && self.key_store.is_none() {
+            return Ok(None);
+        }
+        let Some(raw_key) = extract_raw_api_key(headers) else {
+            return Err(JsonRpcError {
+                code: -32001,
+                message: "Unauthorized: valid Agent API key required".to_string(),
+            });
+        };
+        let Some(store) = &self.key_store else {
+            return Err(JsonRpcError {
+                code: -32001,
+                message: "Unauthorized: AgentKeyStore is not configured on MCP server".to_string(),
+            });
+        };
+        let key_hash = hash_agent_key(&raw_key);
+        match store.resolve_by_hash(&key_hash).await {
+            Ok(Some(principal)) => Ok(Some(principal)),
+            Ok(None) => Err(JsonRpcError {
+                code: -32001,
+                message: "Unauthorized: invalid or revoked Agent API key".to_string(),
+            }),
+            Err(err) => Err(JsonRpcError {
+                code: -32001,
+                message: format!("Unauthorized: {}", err.public_message()),
+            }),
+        }
+    }
+
+    /// Handles a JSON-RPC 2.0 MCP request asynchronously, enforcing auth/scopes when configured
+    /// and optionally proxying `tools/call` and `resources/read` to `app_router`.
+    pub async fn handle_http_request(
+        &self,
+        req: JsonRpcRequest,
+        headers: &HeaderMap,
+        app_router: Option<Router>,
+    ) -> JsonRpcResponse {
+        let principal = match self.authenticate(headers).await {
+            Ok(p) => p,
+            Err(err) => return JsonRpcResponse::err(req.id, err.code, err.message),
+        };
+
+        match req.method.as_str() {
+            "tools/call" => {
+                let Some(name) = req.params.get("name").and_then(|v| v.as_str()) else {
+                    return JsonRpcResponse::err(req.id, -32602, "Missing required parameter 'name'");
+                };
+                let Some(tool) = self.tools.iter().find(|t| t.name == name) else {
+                    return JsonRpcResponse::err(
+                        req.id,
+                        -32602,
+                        format!("Unknown MCP tool: {}", name),
+                    );
+                };
+                if let Some(agent) = &principal {
+                    let resource_scope = route_resource_scope(&tool.route_path, "write");
+                    let allowed = agent.has_scope(&tool.name)
+                        || resource_scope
+                            .as_deref()
+                            .is_some_and(|s| agent.has_scope(s));
+                    if !allowed {
+                        return JsonRpcResponse::err(
+                            req.id,
+                            -32001,
+                            format!(
+                                "Forbidden: agent '{}' lacks scope for tool '{}'",
+                                agent.name, tool.name
+                            ),
+                        );
+                    }
+                }
+                if self.tool_handlers.contains_key(name) {
+                    return self.handle_tool_call(req.id, &req.params);
+                }
+                let Some(router) = app_router else {
+                    return self.handle_tool_call(req.id, &req.params);
+                };
+                let arguments = req
+                    .params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                proxy_tool_call(req.id, tool, arguments, headers, router).await
+            }
+            "resources/read" => {
+                let Some(uri) = req.params.get("uri").and_then(|v| v.as_str()) else {
+                    return JsonRpcResponse::err(req.id, -32602, "Missing required parameter 'uri'");
+                };
+                let Some(resource) = self.resources.iter().find(|r| r.uri == uri) else {
+                    return JsonRpcResponse::err(
+                        req.id,
+                        -32002,
+                        format!("Resource not found: {}", uri),
+                    );
+                };
+                if let Some(agent) = &principal {
+                    let resource_scope = route_resource_scope(&resource.route_path, "read");
+                    let allowed = agent.has_scope(&resource.name)
+                        || resource_scope
+                            .as_deref()
+                            .is_some_and(|s| agent.has_scope(s));
+                    if !allowed {
+                        return JsonRpcResponse::err(
+                            req.id,
+                            -32001,
+                            format!(
+                                "Forbidden: agent '{}' lacks scope for resource '{}'",
+                                agent.name, resource.uri
+                            ),
+                        );
+                    }
+                }
+                if self.resource_handlers.contains_key(uri) {
+                    return self.handle_resource_read(req.id, &req.params);
+                }
+                let Some(router) = app_router else {
+                    return self.handle_resource_read(req.id, &req.params);
+                };
+                proxy_resource_read(req.id, resource, headers, router).await
+            }
+            _ => self.handle_request(req),
+        }
     }
 
     /// Processes a single JSON-RPC line and returns the serialized JSON response line.
@@ -334,7 +465,221 @@ impl McpServer {
     }
 }
 
-/// Mounts the `/mcp` HTTP/SSE endpoint on an Axum [`Router`].
+fn route_resource_scope(route_path: &str, action: &str) -> Option<String> {
+    let trimmed = route_path.trim_start_matches('/');
+    let seg = trimmed.split('/').next()?;
+    let seg = seg
+        .strip_suffix(".ai")
+        .or_else(|| seg.strip_suffix(".json"))
+        .or_else(|| seg.strip_suffix(".html"))
+        .unwrap_or(seg);
+    if seg.is_empty() || seg == "ai" {
+        return None;
+    }
+    Some(format!("{}:{}", seg, action))
+}
+
+fn substitute_path_params(route_path: &str, arguments: &mut Value) -> Result<String, String> {
+    let mut resolved = route_path.to_string();
+    let mut start = 0;
+    while let Some(open) = resolved[start..].find('{') {
+        let abs_open = start + open;
+        let Some(close) = resolved[abs_open..].find('}') else {
+            break;
+        };
+        let abs_close = abs_open + close;
+        let param_name = resolved[abs_open + 1..abs_close].to_string();
+        let val = arguments
+            .as_object_mut()
+            .and_then(|map| map.remove(&param_name))
+            .ok_or_else(|| format!("Missing required path parameter '{}'", param_name))?;
+        let val_str = match val {
+            Value::String(s) => s,
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            other => other.to_string(),
+        };
+        resolved.replace_range(abs_open..=abs_close, &val_str);
+        start = abs_open + val_str.len();
+    }
+    Ok(resolved)
+}
+
+async fn proxy_tool_call(
+    id: Option<Value>,
+    tool: &McpTool,
+    mut arguments: Value,
+    incoming_headers: &HeaderMap,
+    router: Router,
+) -> JsonRpcResponse {
+    let path = match substitute_path_params(&tool.route_path, &mut arguments) {
+        Ok(p) => p,
+        Err(err) => return JsonRpcResponse::err(id, -32602, err),
+    };
+    let method = match Method::from_bytes(tool.method.as_bytes()) {
+        Ok(m) => m,
+        Err(_) => {
+            return JsonRpcResponse::err(
+                id,
+                -32603,
+                format!("Invalid HTTP method '{}'", tool.method),
+            )
+        }
+    };
+
+    let mut builder = Request::builder()
+        .method(method.clone())
+        .uri(&path)
+        .header(header::ACCEPT, "application/json");
+    if let Some(auth) = incoming_headers.get(header::AUTHORIZATION) {
+        builder = builder.header(header::AUTHORIZATION, auth);
+    }
+    if let Some(key) = incoming_headers.get("x-agent-key") {
+        builder = builder.header("x-agent-key", key);
+    }
+
+    let body = if matches!(method, Method::POST | Method::PUT | Method::PATCH) {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        let bytes = serde_json::to_vec(&arguments).unwrap_or_default();
+        Body::from(bytes)
+    } else {
+        Body::empty()
+    };
+
+    let req = match builder.body(body) {
+        Ok(r) => r,
+        Err(err) => {
+            return JsonRpcResponse::err(id, -32603, format!("Failed to build request: {}", err))
+        }
+    };
+
+    let resp = match router.oneshot(req).await {
+        Ok(r) => r,
+        Err(err) => {
+            return JsonRpcResponse::err(id, -32603, format!("Failed to dispatch tool: {}", err))
+        }
+    };
+    let status = resp.status();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .map(|c| c.to_bytes())
+        .unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes).to_string();
+
+    JsonRpcResponse::ok(
+        id,
+        json!({
+            "content": [{
+                "type": "text",
+                "text": text
+            }],
+            "isError": !status.is_success()
+        }),
+    )
+}
+
+async fn proxy_resource_read(
+    id: Option<Value>,
+    resource: &McpResource,
+    incoming_headers: &HeaderMap,
+    router: Router,
+) -> JsonRpcResponse {
+    let mut builder = Request::builder()
+        .method(Method::GET)
+        .uri(&resource.route_path)
+        .header(header::ACCEPT, &resource.mime_type);
+    if let Some(auth) = incoming_headers.get(header::AUTHORIZATION) {
+        builder = builder.header(header::AUTHORIZATION, auth);
+    }
+    if let Some(key) = incoming_headers.get("x-agent-key") {
+        builder = builder.header("x-agent-key", key);
+    }
+    let req = match builder.body(Body::empty()) {
+        Ok(r) => r,
+        Err(err) => {
+            return JsonRpcResponse::err(id, -32603, format!("Failed to build request: {}", err))
+        }
+    };
+    let resp = match router.oneshot(req).await {
+        Ok(r) => r,
+        Err(err) => {
+            return JsonRpcResponse::err(id, -32603, format!("Failed to read resource: {}", err))
+        }
+    };
+    let status = resp.status();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .map(|c| c.to_bytes())
+        .unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    if !status.is_success() {
+        return JsonRpcResponse::err(
+            id,
+            -32002,
+            format!("Resource request failed with HTTP {}: {}", status.as_u16(), text),
+        );
+    }
+    JsonRpcResponse::ok(
+        id,
+        json!({
+            "contents": [{
+                "uri": resource.uri,
+                "mimeType": resource.mime_type,
+                "text": text
+            }]
+        }),
+    )
+}
+
+/// Mounts the `/mcp` HTTP/SSE endpoint on an Axum [`Router`] with live route proxying.
+///
+/// Tool calls and resource reads without custom handlers are proxied directly to `app_router`.
+pub fn mount_mcp(app_router: Router, server: McpServer) -> Router {
+    let post_server = server.clone();
+    let sse_server = server;
+    let proxy_router = app_router.clone();
+
+    let mcp = Router::new().route(
+        "/mcp",
+        get(move |headers: HeaderMap| {
+            let srv = sse_server.clone();
+            async move {
+                if let Err(err) = srv.authenticate(&headers).await {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(JsonRpcResponse::err(None, err.code, err.message)),
+                    )
+                        .into_response();
+                }
+                let info = json!({
+                    "endpoint": "/mcp",
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "server": srv.server_name,
+                    "version": srv.server_version
+                });
+                let body = format!("event: endpoint\ndata: {}\n\n", info);
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")],
+                    body,
+                )
+                    .into_response()
+            }
+        })
+        .post(move |headers: HeaderMap, Json(req): Json<JsonRpcRequest>| {
+            let srv = post_server.clone();
+            let router = proxy_router.clone();
+            async move { Json(srv.handle_http_request(req, &headers, Some(router)).await) }
+        }),
+    );
+
+    app_router.merge(mcp)
+}
+
+/// Mounts the `/mcp` HTTP/SSE endpoint on an Axum [`Router`] (standalone, without live route proxying).
 ///
 /// - `POST /mcp`: Streamable HTTP JSON-RPC 2.0 endpoint
 /// - `GET /mcp`: SSE endpoint advertising the MCP server info and endpoint
@@ -347,14 +692,22 @@ where
 
     Router::new().route(
         "/mcp",
-        get(move || {
-            let info = json!({
-                "endpoint": "/mcp",
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "server": sse_server.server_name,
-                "version": sse_server.server_version
-            });
+        get(move |headers: HeaderMap| {
+            let srv = sse_server.clone();
             async move {
+                if let Err(err) = srv.authenticate(&headers).await {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(JsonRpcResponse::err(None, err.code, err.message)),
+                    )
+                        .into_response();
+                }
+                let info = json!({
+                    "endpoint": "/mcp",
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "server": srv.server_name,
+                    "version": srv.server_version
+                });
                 let body = format!("event: endpoint\ndata: {}\n\n", info);
                 (
                     [(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")],
@@ -363,9 +716,9 @@ where
                     .into_response()
             }
         })
-        .post(move |Json(req): Json<JsonRpcRequest>| {
+        .post(move |headers: HeaderMap, Json(req): Json<JsonRpcRequest>| {
             let srv = post_server.clone();
-            async move { Json(srv.handle_request(req)) }
+            async move { Json(srv.handle_http_request(req, &headers, None).await) }
         }),
     )
 }

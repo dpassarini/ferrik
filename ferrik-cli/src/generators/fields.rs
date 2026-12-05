@@ -213,19 +213,43 @@ impl FieldSpec {
     }
 }
 
-/// Parses a slice of `name:type` strings into [`FieldSpec`]s.
+/// Parses a slice of `name:type` strings into [`FieldSpec`]s and rejects duplicate columns.
 pub fn parse_fields(raw_fields: &[String]) -> Result<Vec<FieldSpec>> {
-    raw_fields.iter().map(|s| FieldSpec::parse(s)).collect()
+    let mut parsed = Vec::with_capacity(raw_fields.len());
+    let mut seen = std::collections::HashSet::new();
+    for raw in raw_fields {
+        let spec = FieldSpec::parse(raw)?;
+        if !seen.insert(spec.column_name.clone()) {
+            bail!(
+                "Duplicate field column '{}' in field list",
+                spec.column_name
+            );
+        }
+        parsed.push(spec);
+    }
+    Ok(parsed)
 }
 
-/// Checks if a string is a valid ASCII Rust identifier.
+const RESERVED_IDENTS: &[&str] = &[
+    // Rust strict & reserved keywords
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+    "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
+    "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true",
+    "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final", "gen",
+    "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+    // SeaORM / Ferrik reserved names
+    "id", "table", "migration",
+];
+
+/// Checks if a string is a valid non-reserved ASCII Rust identifier.
 pub fn is_valid_ident(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
         return false;
     };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    let syntax_ok = (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    syntax_ok && !RESERVED_IDENTS.contains(&s)
 }
 
 /// Converts `PascalCase`, `camelCase`, or `kebab-case` into `snake_case`.

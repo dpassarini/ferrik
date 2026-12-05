@@ -397,10 +397,12 @@ pub fn build_router(db: DatabaseConnection, config: AppConfig) -> Router {
 pub fn src_routes_rs() -> String {
     r#"//! Central route registry for HTML, JSON, `.ai`, and AI discovery endpoints.
 
+use axum::middleware;
 use axum::routing::get;
 use axum::Router;
 use ferrik::discovery::{discovery_router, AgentManifest};
-use ferrik::mcp::{mcp_router, McpServer};
+use ferrik::error::format_errors_middleware;
+use ferrik::mcp::{mount_mcp, McpServer};
 use tower_http::services::ServeDir;
 
 use crate::controllers::home_controller;
@@ -410,10 +412,14 @@ use crate::AppState;
 /// Registers all application routes, AI discovery endpoints, and the native `/mcp` server.
 #[allow(unused_mut)]
 pub fn register(state: AppState) -> Router {
+    let ai_discovery = state.config.ai_discovery;
+    let mcp_enabled = state.config.mcp_enabled;
+
     let mut manifest = AgentManifest::new(state.config.name.clone(), env!("CARGO_PKG_VERSION"));
     // ferrik:manifest
 
-    let mcp_server = McpServer::from_manifest(&manifest);
+    let mut mcp_server = McpServer::from_manifest(&manifest);
+    // ferrik:mcp
 
     let mut router = Router::new()
         .route("/", get(home_controller::index))
@@ -422,11 +428,20 @@ pub fn register(state: AppState) -> Router {
         .route("/ai", get(home_controller::index));
     // ferrik:routes
 
-    router
-        .merge(discovery_router(manifest))
-        .merge(mcp_router(mcp_server))
+    if ai_discovery {
+        router = router.merge(discovery_router(manifest));
+    }
+
+    let app_router = router
         .nest_service("/public", ServeDir::new("public"))
-        .with_state(state)
+        .layer(middleware::from_fn(format_errors_middleware))
+        .with_state(state);
+
+    if mcp_enabled {
+        mount_mcp(app_router, mcp_server)
+    } else {
+        app_router
+    }
 }
 "#
     .to_string()

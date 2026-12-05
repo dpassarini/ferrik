@@ -54,6 +54,12 @@ pub fn run(args: TestArgs, json_output: bool) -> Result<()> {
     }
 
     if !passed {
+        if json_output {
+            return Err(anyhow::Error::new(crate::SilentExitError(format!(
+                "Test suite failed with exit code {}",
+                exit_code
+            ))));
+        }
         bail!("Test suite failed with exit code {}", exit_code);
     }
 

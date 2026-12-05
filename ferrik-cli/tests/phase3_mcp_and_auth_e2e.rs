@@ -37,6 +37,7 @@ fn agent_auth_keys_and_mcp_server_end_to_end() {
                 name: "Post".to_string(),
                 fields: vec!["title:string".into(), "body:text".into()],
                 skip_tests: false,
+                force: false,
                 project_dir: Some(app_dir.clone()),
             }),
         }),
@@ -49,11 +50,25 @@ fn agent_auth_keys_and_mcp_server_end_to_end() {
         command: Commands::Generate(GenerateArgs {
             kind: GenerateCommand::AgentAuth(AgentAuthGenArgs {
                 skip_tests: false,
+                force: false,
                 project_dir: Some(app_dir.clone()),
             }),
         }),
     })
     .expect("generate agent_auth failed");
+
+    // Re-running generate agent_auth without --force should be rejected
+    assert!(ferrik_cli::execute(Cli {
+        json: true,
+        command: Commands::Generate(GenerateArgs {
+            kind: GenerateCommand::AgentAuth(AgentAuthGenArgs {
+                skip_tests: false,
+                force: false,
+                project_dir: Some(app_dir.clone()),
+            }),
+        }),
+    })
+    .is_err());
 
     let shared_target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../target/e2e-generated");
@@ -127,7 +142,7 @@ fn agent_auth_keys_and_mcp_server_end_to_end() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|t| t["name"] == "posts_create"));
+        .any(|t| t["name"] == "create_post"));
 
     // 7. Run ferrik check & ferrik test inside the generated app (runs agent_auth_test.rs!)
     ferrik_cli::execute(Cli {

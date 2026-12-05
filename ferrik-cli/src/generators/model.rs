@@ -10,7 +10,7 @@ use crate::generators::fields::{
 };
 use crate::generators::metadata::{
     inject_before_marker, register_mod, register_test_mod, upsert_manifest_model,
-    upsert_schema_table,
+    upsert_schema_table, write_generated_file,
 };
 
 /// Result of generating a model and its migration.
@@ -30,6 +30,7 @@ pub fn generate(
     raw_name: &str,
     fields: &[FieldSpec],
     skip_tests: bool,
+    force: bool,
 ) -> Result<GeneratedModel> {
     let snake_name = to_snake_case(raw_name);
     if !is_valid_ident(&snake_name) {
@@ -44,9 +45,11 @@ pub fn generate(
     // 1. Write src/models/<snake>.rs
     let model_rel = format!("src/models/{}.rs", snake_name);
     let model_path = root.join(&model_rel);
-    fs::create_dir_all(root.join("src/models"))?;
-    fs::write(&model_path, render_model_rs(&model_name, &table_name, fields))
-        .with_context(|| format!("Failed to write {}", model_path.display()))?;
+    write_generated_file(
+        &model_path,
+        &render_model_rs(&model_name, &table_name, fields),
+        force,
+    )?;
     files_created.push(model_rel);
 
     // 2. Register in src/models/mod.rs
@@ -162,6 +165,11 @@ fn render_model_rs(model_name: &str, table_name: &str, fields: &[FieldSpec]) -> 
             FieldType::Bool => {
                 dto_fields.push_str(
                     "    #[serde(default, deserialize_with = \"ferrik::extract::deserialize_bool_from_anything\")]\n",
+                );
+            }
+            FieldType::DateTime => {
+                dto_fields.push_str(
+                    "    #[serde(deserialize_with = \"ferrik::extract::deserialize_datetime_from_anything\")]\n",
                 );
             }
             _ => {}

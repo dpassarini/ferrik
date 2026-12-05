@@ -40,6 +40,7 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
                     "published:bool".into(),
                 ],
                 skip_tests: false,
+                force: false,
                 project_dir: Some(app_dir.clone()),
             }),
         }),
@@ -54,6 +55,7 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
                 name: "Tag".to_string(),
                 fields: vec!["name:string".into()],
                 skip_tests: false,
+                force: false,
                 project_dir: Some(app_dir.clone()),
             }),
         }),
@@ -68,6 +70,7 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
                 name: "Pages".to_string(),
                 actions: vec!["about".into(), "pricing".into()],
                 skip_tests: false,
+                force: false,
                 project_dir: Some(app_dir.clone()),
             }),
         }),
@@ -78,7 +81,7 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
     let report = inspect_project(&app_dir).expect("inspect failed");
     assert_eq!(report.manifest.models.len(), 2);
     assert_eq!(report.schema.tables.len(), 2);
-    assert!(report.manifest.mcp_tools.iter().any(|t| t.name == "posts_create"));
+    assert!(report.manifest.mcp_tools.iter().any(|t| t.name == "create_post"));
     assert!(check_route_consistency(&app_dir).unwrap().is_empty());
 
     ferrik_cli::execute(Cli {
@@ -124,6 +127,9 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
         }),
     })
     .expect("ferrik db rollback failed");
+
+    let after_rollback = inspect_project(&app_dir).expect("inspect after rollback failed");
+    assert_eq!(after_rollback.schema.tables.len(), 1);
 
     ferrik_cli::execute(Cli {
         json: false,

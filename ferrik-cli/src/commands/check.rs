@@ -148,6 +148,11 @@ pub fn run(args: ProjectPathArgs, json_output: bool) -> Result<()> {
     }
 
     if !passed {
+        if json_output {
+            return Err(anyhow::Error::new(crate::SilentExitError(
+                "Ferrik check found errors".to_string(),
+            )));
+        }
         bail!("Ferrik check found errors");
     }
 
