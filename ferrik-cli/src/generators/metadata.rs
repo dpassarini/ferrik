@@ -280,6 +280,22 @@ pub fn inject_before_marker(
         .with_context(|| format!("Failed to write {}", file_path.display()))
 }
 
+/// Ensures an import statement is present before `// ferrik:controller_imports`,
+/// skipping injection if any of `guards` is already present in the file.
+pub fn ensure_route_import(file_path: &Path, guards: &[&str], import_stmt: &str) -> Result<()> {
+    let content = fs::read_to_string(file_path)
+        .with_context(|| format!("Failed to read {}", file_path.display()))?;
+    if guards.iter().any(|guard| content.contains(guard)) {
+        return Ok(());
+    }
+    inject_before_marker(
+        file_path,
+        "// ferrik:controller_imports",
+        import_stmt,
+        import_stmt,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +328,61 @@ mod tests {
         let text = fs::read_to_string(&routes_file).unwrap();
         assert_eq!(text.matches("/posts").count(), 1);
         assert!(text.contains("// ferrik:routes"));
+    }
+
+    #[test]
+    fn ensures_route_imports_idempotently_and_respects_existing_grouped_imports() {
+        let dir = tempdir().unwrap();
+
+        // Fresh template without unused imports
+        let fresh_routes = dir.path().join("fresh_routes.rs");
+        fs::write(&fresh_routes, crate::templates::src_routes_rs()).unwrap();
+        let initial = fs::read_to_string(&fresh_routes).unwrap();
+        assert!(!initial.contains("routing::{get, post}"));
+        assert!(!initial.contains("AgentEndpoint"));
+        assert!(!initial.contains("ActionAffordance"));
+
+        ensure_route_import(
+            &fresh_routes,
+            &["axum::routing::post", "routing::{get, post}"],
+            "use axum::routing::post;",
+        )
+        .unwrap();
+        ensure_route_import(
+            &fresh_routes,
+            &["axum::routing::post", "routing::{get, post}"],
+            "use axum::routing::post;",
+        )
+        .unwrap();
+        ensure_route_import(
+            &fresh_routes,
+            &["AgentEndpoint"],
+            "use ferrik::discovery::AgentEndpoint;",
+        )
+        .unwrap();
+        let updated = fs::read_to_string(&fresh_routes).unwrap();
+        assert_eq!(updated.matches("use axum::routing::post;").count(), 1);
+        assert_eq!(
+            updated
+                .matches("use ferrik::discovery::AgentEndpoint;")
+                .count(),
+            1
+        );
+
+        // Legacy template that already has grouped `routing::{get, post}`
+        let legacy_routes = dir.path().join("legacy_routes.rs");
+        fs::write(
+            &legacy_routes,
+            "use axum::routing::{get, post};\n// ferrik:controller_imports\n",
+        )
+        .unwrap();
+        ensure_route_import(
+            &legacy_routes,
+            &["axum::routing::post", "routing::{get, post}"],
+            "use axum::routing::post;",
+        )
+        .unwrap();
+        let legacy_text = fs::read_to_string(&legacy_routes).unwrap();
+        assert!(!legacy_text.contains("use axum::routing::post;"));
     }
 }

@@ -398,11 +398,10 @@ pub fn build_router(db: DatabaseConnection, config: AppConfig) -> Router {
 pub fn src_routes_rs() -> String {
     r#"//! Central route registry for HTML, JSON, `.ai`, and AI discovery endpoints.
 
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::Router;
-use ferrik::discovery::{discovery_router, AgentEndpoint, AgentManifest};
+use ferrik::discovery::{discovery_router, AgentManifest};
 use ferrik::mcp::{mcp_router, McpServer};
-use ferrik::response::ActionAffordance;
 use tower_http::services::ServeDir;
 
 use crate::controllers::home_controller;
@@ -410,7 +409,7 @@ use crate::controllers::home_controller;
 use crate::AppState;
 
 /// Registers all application routes, AI discovery endpoints, and the native `/mcp` server.
-#[allow(unused_imports, unused_mut)]
+#[allow(unused_mut)]
 pub fn register(state: AppState) -> Router {
     let mut manifest = AgentManifest::new(state.config.name.clone(), env!("CARGO_PKG_VERSION"));
     // ferrik:manifest

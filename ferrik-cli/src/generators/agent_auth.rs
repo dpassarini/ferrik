@@ -6,8 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::generators::metadata::{
-    inject_before_marker, load_schema, register_mod, save_schema, upsert_manifest_routes_and_tools,
-    ManifestRoute, SchemaColumn, SchemaTable,
+    ensure_route_import, inject_before_marker, load_schema, register_mod, save_schema,
+    upsert_manifest_routes_and_tools, ManifestRoute, SchemaColumn, SchemaTable,
 };
 use crate::generators::model::detect_crate_name;
 
@@ -80,6 +80,11 @@ pub fn generate(root: &Path, skip_tests: bool) -> Result<GeneratedAgentAuth> {
 
     // 5. Inject routes and auth schemes in src/routes.rs
     let routes_rs = root.join("src/routes.rs");
+    ensure_route_import(
+        &routes_rs,
+        &["axum::routing::post", "routing::{get, post}"],
+        "use axum::routing::post;",
+    )?;
     inject_before_marker(
         &routes_rs,
         "// ferrik:controller_imports",

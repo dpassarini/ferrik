@@ -6,8 +6,8 @@ use std::path::Path;
 
 use crate::generators::fields::{pluralize, to_pascal_case, FieldSpec, FieldType};
 use crate::generators::metadata::{
-    inject_before_marker, register_mod, register_test_mod, upsert_manifest_routes_and_tools,
-    ManifestMcpTool, ManifestRoute,
+    ensure_route_import, inject_before_marker, register_mod, register_test_mod,
+    upsert_manifest_routes_and_tools, ManifestMcpTool, ManifestRoute,
 };
 use crate::generators::model::{self, detect_crate_name};
 
@@ -82,6 +82,21 @@ pub fn generate(
 
     // 5. Inject routes and AI manifest entries into src/routes.rs
     let routes_rs = root.join("src/routes.rs");
+    ensure_route_import(
+        &routes_rs,
+        &["axum::routing::post", "routing::{get, post}"],
+        "use axum::routing::post;",
+    )?;
+    ensure_route_import(
+        &routes_rs,
+        &["AgentEndpoint"],
+        "use ferrik::discovery::AgentEndpoint;",
+    )?;
+    ensure_route_import(
+        &routes_rs,
+        &["ActionAffordance"],
+        "use ferrik::response::ActionAffordance;",
+    )?;
     inject_before_marker(
         &routes_rs,
         "// ferrik:controller_imports",
