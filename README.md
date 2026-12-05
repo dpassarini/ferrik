@@ -2,9 +2,19 @@
 
 [![CI](https://github.com/dpassarini/ferrik/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dpassarini/ferrik/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/dpassarini/ferrik/badges/coverage.json)](https://github.com/dpassarini/ferrik/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/v/ferrik-cli.svg)](https://crates.io/crates/ferrik-cli)
+[![docs.rs](https://docs.rs/ferrik-core/badge.svg)](https://docs.rs/ferrik-core)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/dpassarini/ferrik/blob/main/LICENSE)
 
 **Ferrik** is an AI-first, full-stack MVC web framework written in **Rust**, combining Ruby on Rails *Convention over Configuration* ergonomics with native **Agent Experience (AX)** alongside human developers.
+
+## Installation
+
+Install the `ferrik` CLI from [crates.io](https://crates.io/crates/ferrik-cli):
+
+```bash
+cargo install ferrik-cli
+```
 
 ## Quickstart
 
