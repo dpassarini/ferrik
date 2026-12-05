@@ -139,3 +139,7 @@ my_app/
 ## License
 
 MIT
+
+---
+
+Built by [l8e](https://www.l8e.digital).
