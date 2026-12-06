@@ -151,18 +151,8 @@ impl TestApp {
         }
     }
 
-    async fn send(
-        &self,
-        method: Method,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: Body,
-    ) -> TestResponse {
-        let mut builder = Request::builder().method(method).uri(path);
-        for (name, value) in headers {
-            builder = builder.header(*name, *value);
-        }
-        let request = builder.body(body).expect("Failed to build test HTTP request");
+    /// Sends a custom [`axum::http::Request`] directly through the test router.
+    pub async fn request(&self, request: Request<Body>) -> TestResponse {
         let response = self
             .router
             .clone()
@@ -185,6 +175,21 @@ impl TestApp {
             headers: resp_headers,
             body: body_text,
         }
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Body,
+    ) -> TestResponse {
+        let mut builder = Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder.body(body).expect("Failed to build test HTTP request");
+        self.request(request).await
     }
 }
 
@@ -220,6 +225,23 @@ impl<'a> AgentTestClient<'a> {
         }
         self.app
             .send(Method::GET, path, &headers, Body::empty())
+            .await
+    }
+
+    /// Sends a JSON `POST` request authenticated with this agent's bearer token.
+    pub async fn post_json<T: Serialize>(&self, path: &str, body: &T) -> TestResponse {
+        let payload = serde_json::to_vec(body).expect("Failed to serialize JSON request body");
+        let mut headers = vec![
+            (header::CONTENT_TYPE.as_str(), "application/json"),
+            (header::ACCEPT.as_str(), "application/json"),
+        ];
+        let auth_val;
+        if let Some(key) = &self.api_key {
+            auth_val = format!("Bearer {}", key);
+            headers.push((header::AUTHORIZATION.as_str(), auth_val.as_str()));
+        }
+        self.app
+            .send(Method::POST, path, &headers, Body::from(payload))
             .await
     }
 
@@ -399,7 +421,28 @@ mod tests {
 
     #[tokio::test]
     async fn test_app_supports_html_json_ai_and_agent_clients() {
-        let app = TestApp::spawn_with(|_db| async {
+        struct StaticKeyStore(String);
+
+        #[async_trait::async_trait]
+        impl crate::auth::AgentKeyStore for StaticKeyStore {
+            async fn resolve_by_hash(
+                &self,
+                key_hash: &str,
+            ) -> Result<Option<crate::auth::AgentPrincipal>, crate::error::AppError> {
+                if key_hash == self.0 {
+                    Ok(Some(crate::auth::AgentPrincipal {
+                        agent_id: 1,
+                        name: "test-bot".into(),
+                        scopes: vec!["items:read".into(), "items:write".into()],
+                    }))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+
+        let expected_hash = crate::auth::hash_agent_key("ferrik_ak_test");
+        let app = TestApp::spawn_with(move |_db| async move {
             let manifest = crate::discovery::AgentManifest::new("demo_app", "0.1.0")
                 .with_action(ActionAffordance::new(
                     "create_item",
@@ -407,7 +450,8 @@ mod tests {
                     "/items",
                     "Create an item",
                 ));
-            let mcp = crate::mcp::McpServer::from_manifest(&manifest);
+            let mcp = crate::mcp::McpServer::from_manifest(&manifest)
+                .with_key_store(std::sync::Arc::new(StaticKeyStore(expected_hash)));
             let router = Router::new()
                 .route("/items", get(demo_handler).post(echo_json).put(echo_json))
                 .route("/items/1", delete(delete_item))

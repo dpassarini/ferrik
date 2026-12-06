@@ -7,7 +7,8 @@ use std::path::Path;
 use crate::generators::fields::{is_valid_ident, to_pascal_case, to_snake_case};
 use crate::generators::metadata::{
     ensure_route_import, inject_before_marker, register_mod, register_test_mod,
-    upsert_manifest_routes_and_tools, write_generated_file, ManifestRoute,
+    remove_fenced_blocks_by_prefix, upsert_fenced_block, upsert_manifest_routes_and_tools,
+    write_generated_file, ManifestRoute,
 };
 use crate::generators::model::detect_crate_name;
 
@@ -49,6 +50,17 @@ pub fn generate(
     let mut files_created = Vec::new();
     let mut files_modified = Vec::new();
 
+    // Check for conflicting scaffold routes before modifying files
+    let routes_rs = root.join("src/routes.rs");
+    let routes_text = fs::read_to_string(&routes_rs).unwrap_or_default();
+    let scaffold_fence = format!("// ferrik:scaffold_routes:{}", snake_name);
+    if routes_text.contains(&scaffold_fence) && !force {
+        bail!(
+            "Resource '/{}' already has scaffold routes registered in src/routes.rs (pass --force to replace)",
+            snake_name
+        );
+    }
+
     let ctrl_module = format!("{}_controller", snake_name);
     let ctrl_rel = format!("src/controllers/{}.rs", ctrl_module);
     write_generated_file(
@@ -61,8 +73,23 @@ pub fn generate(
     register_mod(&root.join("src/controllers/mod.rs"), &ctrl_module)?;
     files_modified.push("src/controllers/mod.rs".to_string());
 
+    if force {
+        remove_fenced_blocks_by_prefix(&routes_rs, &format!("ferrik:scaffold_routes:{}", snake_name))?;
+        remove_fenced_blocks_by_prefix(
+            &routes_rs,
+            &format!("ferrik:scaffold_manifest:{}", snake_name),
+        )?;
+        remove_fenced_blocks_by_prefix(
+            &routes_rs,
+            &format!("ferrik:controller_routes:{}:", snake_name),
+        )?;
+        remove_fenced_blocks_by_prefix(
+            &routes_rs,
+            &format!("ferrik:controller_manifest:{}:", snake_name),
+        )?;
+    }
+
     // Inject routes and manifest entries in src/routes.rs
-    let routes_rs = root.join("src/routes.rs");
     ensure_route_import(
         &routes_rs,
         &["AgentEndpoint"],
@@ -88,10 +115,10 @@ pub fn generate(
             ctrl = ctrl_module,
             action = action
         );
-        inject_before_marker(
+        upsert_fenced_block(
             &routes_rs,
             "// ferrik:routes",
-            &format!(".route(\"{}\"", base_path),
+            &format!("ferrik:controller_routes:{}:{}", snake_name, action),
             &route_snippet,
         )?;
 
@@ -102,10 +129,10 @@ pub fn generate(
             base = base_path,
             title = to_pascal_case(&snake_name),
         );
-        inject_before_marker(
+        upsert_fenced_block(
             &routes_rs,
             "// ferrik:manifest",
-            &format!("\"{}_{}\"", snake_name, action),
+            &format!("ferrik:controller_manifest:{}:{}", snake_name, action),
             &manifest_snippet,
         )?;
 
@@ -124,10 +151,10 @@ pub fn generate(
     if !skip_tests {
         let app_crate = detect_crate_name(root)?;
         let test_rel = format!("tests/controllers/{}_test.rs", snake_name);
-        fs::create_dir_all(root.join("tests/controllers"))?;
-        fs::write(
-            root.join(&test_rel),
-            render_controller_test_rs(&app_crate, &snake_name, &actions),
+        write_generated_file(
+            &root.join(&test_rel),
+            &render_controller_test_rs(&app_crate, &snake_name, &actions),
+            force,
         )?;
         files_created.push(test_rel);
 

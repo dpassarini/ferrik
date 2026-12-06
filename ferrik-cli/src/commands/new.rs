@@ -113,7 +113,7 @@ pub fn run(args: NewArgs, json_output: bool) -> Result<()> {
         ),
         ("tests/home_test.rs", templates::tests_home_test_rs(&ctx)),
         (".env", templates::env_file(&ctx)),
-        (".env.example", templates::env_file(&ctx)),
+        (".env.example", templates::env_example_file(&ctx)),
         (".gitignore", templates::gitignore()),
         ("Cargo.toml", templates::cargo_toml(&ctx)),
         ("README.md", templates::readme_md(&ctx)),

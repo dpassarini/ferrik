@@ -125,68 +125,85 @@ pub fn generate(root: &Path, skip_tests: bool, force: bool) -> Result<GeneratedA
         &routes_rs,
         "// ferrik:mcp",
         "with_key_store",
-        "mcp_server = mcp_server.with_key_store(state.agent_key_store());",
+        "mcp_server = mcp_server.with_key_store(state.agent_key_store()).with_secret_key(state.auth_secret_key().to_string());",
     )?;
     inject_before_marker(
         &routes_rs,
         "// ferrik:routes",
-        ".route(\"/ai/auth/token\"",
-        "router = router\n        .route(\"/ai/auth/token\", post(agent_auth_controller::token))\n        .route(\"/ai/auth/me\", get(agent_auth_controller::me));",
+        "// ferrik:route_group:agent_auth",
+        "// ferrik:route_group:agent_auth\n    router = router\n        .route(\"/ai/auth/token\", post(agent_auth_controller::token))\n        .route(\"/ai/auth/me\", get(agent_auth_controller::me));",
     )?;
     files_modified.push("src/routes.rs".to_string());
 
     // 6. Update .ferrik/schema.json and .ferrik/manifest.json
     let mut schema = load_schema(root)?;
-    if !schema.tables.iter().any(|t| t.name == "agent_keys") {
-        schema.tables.push(SchemaTable {
-            name: "agent_keys".to_string(),
-            columns: vec![
-                SchemaColumn {
-                    name: "id".into(),
-                    r#type: "integer".into(),
-                    nullable: false,
-                    primary_key: Some(true),
-                    foreign_key: None,
-                },
-                SchemaColumn {
-                    name: "name".into(),
-                    r#type: "string".into(),
-                    nullable: false,
-                    primary_key: None,
-                    foreign_key: None,
-                },
-                SchemaColumn {
-                    name: "key_hash".into(),
-                    r#type: "string".into(),
-                    nullable: false,
-                    primary_key: None,
-                    foreign_key: None,
-                },
-                SchemaColumn {
-                    name: "scopes".into(),
-                    r#type: "string".into(),
-                    nullable: false,
-                    primary_key: None,
-                    foreign_key: None,
-                },
-                SchemaColumn {
-                    name: "last_used_at".into(),
-                    r#type: "datetime".into(),
-                    nullable: true,
-                    primary_key: None,
-                    foreign_key: None,
-                },
-                SchemaColumn {
-                    name: "revoked_at".into(),
-                    r#type: "datetime".into(),
-                    nullable: true,
-                    primary_key: None,
-                    foreign_key: None,
-                },
-            ],
-        });
-        save_schema(root, &schema)?;
+    let agent_keys_table = SchemaTable {
+        name: "agent_keys".to_string(),
+        columns: vec![
+            SchemaColumn {
+                name: "id".into(),
+                r#type: "integer".into(),
+                nullable: false,
+                primary_key: Some(true),
+                foreign_key: None,
+            },
+            SchemaColumn {
+                name: "name".into(),
+                r#type: "string".into(),
+                nullable: false,
+                primary_key: None,
+                foreign_key: None,
+            },
+            SchemaColumn {
+                name: "key_prefix".into(),
+                r#type: "string".into(),
+                nullable: false,
+                primary_key: None,
+                foreign_key: None,
+            },
+            SchemaColumn {
+                name: "key_hash".into(),
+                r#type: "string".into(),
+                nullable: false,
+                primary_key: None,
+                foreign_key: None,
+            },
+            SchemaColumn {
+                name: "scopes".into(),
+                r#type: "string".into(),
+                nullable: false,
+                primary_key: None,
+                foreign_key: None,
+            },
+            SchemaColumn {
+                name: "expires_at".into(),
+                r#type: "datetime".into(),
+                nullable: true,
+                primary_key: None,
+                foreign_key: None,
+            },
+            SchemaColumn {
+                name: "last_used_at".into(),
+                r#type: "datetime".into(),
+                nullable: true,
+                primary_key: None,
+                foreign_key: None,
+            },
+            SchemaColumn {
+                name: "revoked_at".into(),
+                r#type: "datetime".into(),
+                nullable: true,
+                primary_key: None,
+                foreign_key: None,
+            },
+        ],
+    };
+    if let Some(existing) = schema.tables.iter_mut().find(|t| t.name == "agent_keys") {
+        *existing = agent_keys_table;
+    } else {
+        schema.tables.push(agent_keys_table);
     }
+    save_schema(root, &schema)?;
     files_modified.push(".ferrik/schema.json".to_string());
 
     upsert_manifest_routes_and_tools(
@@ -213,7 +230,11 @@ pub fn generate(root: &Path, skip_tests: bool, force: bool) -> Result<GeneratedA
     if !skip_tests {
         let app_crate = detect_crate_name(root)?;
         let test_rel = "tests/agent_auth_test.rs";
-        fs::write(root.join(test_rel), render_agent_auth_test_rs(&app_crate))?;
+        write_generated_file(
+            &root.join(test_rel),
+            &render_agent_auth_test_rs(&app_crate),
+            force,
+        )?;
         files_created.push(test_rel.to_string());
     }
 
@@ -235,9 +256,12 @@ pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i32,
     pub name: String,
+    pub key_prefix: String,
     #[sea_orm(unique)]
+    #[serde(skip_serializing)]
     pub key_hash: String,
     pub scopes: String,
+    pub expires_at: Option<DateTimeWithTimeZone>,
     pub last_used_at: Option<DateTimeWithTimeZone>,
     pub revoked_at: Option<DateTimeWithTimeZone>,
 }
@@ -266,8 +290,10 @@ impl MigrationTrait for Migration {
                     .if_not_exists()
                     .col(pk_auto(AgentKeys::Id))
                     .col(string(AgentKeys::Name))
+                    .col(string(AgentKeys::KeyPrefix))
                     .col(string_uniq(AgentKeys::KeyHash))
                     .col(string(AgentKeys::Scopes))
+                    .col(timestamp_with_time_zone_null(AgentKeys::ExpiresAt))
                     .col(timestamp_with_time_zone_null(AgentKeys::LastUsedAt))
                     .col(timestamp_with_time_zone_null(AgentKeys::RevokedAt))
                     .to_owned(),
@@ -287,8 +313,10 @@ enum AgentKeys {
     Table,
     Id,
     Name,
+    KeyPrefix,
     KeyHash,
     Scopes,
+    ExpiresAt,
     LastUsedAt,
     RevokedAt,
 }
@@ -306,6 +334,8 @@ use std::sync::Arc;
 use crate::models::agent_key::{Column, Entity};
 use crate::AppState;
 
+const LAST_USED_DEBOUNCE_SECS: i64 = 300;
+
 pub struct DbAgentKeyStore {
     db: DatabaseConnection,
 }
@@ -322,17 +352,45 @@ impl AgentKeyStore for DbAgentKeyStore {
             return Ok(None);
         };
 
+        let now = chrono::Utc::now().fixed_offset();
+        if let Some(exp) = record.expires_at {
+            if exp <= now {
+                return Ok(None);
+            }
+        }
+
         let principal = AgentPrincipal {
             agent_id: record.id,
             name: record.name.clone(),
             scopes: parse_scopes(&record.scopes),
         };
 
-        let mut active = record.into_active_model();
-        active.last_used_at = Set(Some(chrono::Utc::now().fixed_offset()));
-        let _ = active.update(&self.db).await;
+        let should_touch = match record.last_used_at {
+            None => true,
+            Some(ts) => (now - ts).num_seconds() >= LAST_USED_DEBOUNCE_SECS,
+        };
+        if should_touch {
+            let mut active = record.into_active_model();
+            active.last_used_at = Set(Some(now));
+            let _ = active.update(&self.db).await;
+        }
 
         Ok(Some(principal))
+    }
+
+    async fn is_agent_active(&self, agent_id: i32) -> Result<bool, AppError> {
+        let Some(record) = Entity::find_by_id(agent_id).one(&self.db).await? else {
+            return Ok(false);
+        };
+        if record.revoked_at.is_some() {
+            return Ok(false);
+        }
+        if let Some(exp) = record.expires_at {
+            if exp <= chrono::Utc::now().fixed_offset() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -341,6 +399,10 @@ impl HasAgentKeyStore for AppState {
         Arc::new(DbAgentKeyStore {
             db: self.db.clone(),
         })
+    }
+
+    fn auth_secret_key(&self) -> &str {
+        &self.config.secret_key
     }
 }
 "#
@@ -357,7 +419,7 @@ use ferrik::prelude::*;
 use crate::AppState;
 
 /// OAuth2 Client Credentials handshake: exchanges an active Agent API key (`client_secret`)
-/// for a bearer token response.
+/// for a short-lived HMAC-signed bearer access token (`ferrik_at_...`).
 pub async fn token(
     State(state): State<AppState>,
     Json(req): Json<OAuthTokenRequest>,
@@ -370,28 +432,51 @@ pub async fn token(
     }
 
     let hash = hash_agent_key(&req.client_secret);
-    let principal = state
+    let mut principal = state
         .agent_key_store()
         .resolve_by_hash(&hash)
         .await
         .map_err(|e| e.with_format(ResponseFormat::Json))?
         .ok_or_else(|| {
-            AppError::Unauthorized("Invalid or revoked agent credentials".into())
+            AppError::Unauthorized("Invalid, expired, or revoked agent credentials".into())
                 .with_format(ResponseFormat::Json)
         })?;
 
-    if req.client_id.trim() != principal.name {
+    if !constant_time_eq(req.client_id.trim().as_bytes(), principal.name.as_bytes()) {
         return Err(
             AppError::Unauthorized("Invalid client_id for agent credentials".into())
                 .with_format(ResponseFormat::Json),
         );
     }
 
+    if let Some(requested_raw) = &req.scope {
+        let requested = parse_scopes(requested_raw);
+        if !requested.is_empty() {
+            for s in &requested {
+                if !principal.has_scope(s) {
+                    return Err(AppError::Forbidden(format!(
+                        "Agent '{}' is not permitted to request scope '{}'",
+                        principal.name, s
+                    ))
+                    .with_format(ResponseFormat::Json));
+                }
+            }
+            principal.scopes = requested;
+        }
+    }
+
+    let access_token = issue_agent_access_token(
+        &principal,
+        state.auth_secret_key(),
+        DEFAULT_OAUTH_TOKEN_TTL_SECS,
+    )
+    .map_err(|e| e.with_format(ResponseFormat::Json))?;
+
     Ok(Json(OAuthTokenResponse {
-        access_token: req.client_secret,
+        access_token,
         token_type: "Bearer".to_string(),
         scope: principal.scopes.join(" "),
-        expires_in: 3600,
+        expires_in: DEFAULT_OAUTH_TOKEN_TTL_SECS,
     }))
 }
 
@@ -414,14 +499,14 @@ pub async fn me(
 
 fn render_agent_auth_test_rs(app_crate: &str) -> String {
     format!(
-        r#"//! Auto-generated integration tests for Agent API Key authentication (200, 401, 403).
+        r#"//! Auto-generated integration tests for Agent API Key & OAuth2 authentication (200, 401, 403).
 
 use ferrik::axum::http::StatusCode;
 use ferrik::config::AppConfig;
-use ferrik::prelude::generate_agent_key;
+use ferrik::prelude::{{agent_key_prefix, generate_agent_key, AGENT_TOKEN_PREFIX}};
 use ferrik::testing::TestApp;
 use migration::{{Migrator, MigratorTrait}};
-use sea_orm::{{ActiveModelTrait, Set}};
+use sea_orm::{{ActiveModelTrait, IntoActiveModel, Set}};
 use serde_json::Value;
 
 async fn spawn_app() -> TestApp {{
@@ -433,15 +518,17 @@ async fn spawn_app() -> TestApp {{
 }}
 
 #[tokio::test]
-async fn agent_auth_enforces_200_401_and_403() {{
+async fn agent_auth_enforces_200_401_and_403_and_ephemeral_oauth_tokens() {{
     let app = spawn_app().await;
 
     let (read_key, read_hash) = generate_agent_key();
     let (limited_key, limited_hash) = generate_agent_key();
     let (revoked_key, revoked_hash) = generate_agent_key();
+    let (expired_key, expired_hash) = generate_agent_key();
 
-    {app}::models::agent_key::ActiveModel {{
+    let reader_record = {app}::models::agent_key::ActiveModel {{
         name: Set("reader-agent".into()),
+        key_prefix: Set(agent_key_prefix(&read_key)),
         key_hash: Set(read_hash),
         scopes: Set("agent:read,posts:read".into()),
         ..Default::default()
@@ -450,8 +537,13 @@ async fn agent_auth_enforces_200_401_and_403() {{
     .await
     .unwrap();
 
+    // Ensure key_hash is never serialized if a Model is converted to JSON
+    let serialized_model = serde_json::to_value(&reader_record).unwrap();
+    assert!(serialized_model.get("key_hash").is_none());
+
     {app}::models::agent_key::ActiveModel {{
         name: Set("limited-agent".into()),
+        key_prefix: Set(agent_key_prefix(&limited_key)),
         key_hash: Set(limited_hash),
         scopes: Set("posts:read".into()),
         ..Default::default()
@@ -462,9 +554,24 @@ async fn agent_auth_enforces_200_401_and_403() {{
 
     {app}::models::agent_key::ActiveModel {{
         name: Set("revoked-agent".into()),
+        key_prefix: Set(agent_key_prefix(&revoked_key)),
         key_hash: Set(revoked_hash),
         scopes: Set("agent:read".into()),
         revoked_at: Set(Some(chrono::Utc::now().fixed_offset())),
+        ..Default::default()
+    }}
+    .insert(app.db())
+    .await
+    .unwrap();
+
+    {app}::models::agent_key::ActiveModel {{
+        name: Set("expired-agent".into()),
+        key_prefix: Set(agent_key_prefix(&expired_key)),
+        key_hash: Set(expired_hash),
+        scopes: Set("agent:read".into()),
+        expires_at: Set(Some(
+            (chrono::Utc::now() - chrono::Duration::hours(1)).fixed_offset(),
+        )),
         ..Default::default()
     }}
     .insert(app.db())
@@ -479,6 +586,13 @@ async fn agent_auth_enforces_200_401_and_403() {{
     // Revoked key -> 401
     app.as_agent(&["agent:read"])
         .with_api_key(&revoked_key)
+        .get_ai("/ai/auth/me")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+
+    // Expired key -> 401
+    app.as_agent(&["agent:read"])
+        .with_api_key(&expired_key)
         .get_ai("/ai/auth/me")
         .await
         .assert_status(StatusCode::UNAUTHORIZED);
@@ -498,21 +612,64 @@ async fn agent_auth_enforces_200_401_and_403() {{
         .assert_ok()
         .assert_contains("reader-agent");
 
-    // OAuth2 Client Credentials handshake -> 200
+    // OAuth2 Client Credentials handshake issues distinct ephemeral ferrik_at_... token
     let token_resp: Value = app
         .post_json(
             "/ai/auth/token",
             &serde_json::json!({{
                 "grant_type": "client_credentials",
                 "client_id": "reader-agent",
-                "client_secret": read_key
+                "client_secret": read_key,
+                "scope": "agent:read"
             }}),
         )
         .await
         .assert_ok()
         .json();
+    let access_token = token_resp["access_token"].as_str().unwrap().to_string();
+    assert!(access_token.starts_with(AGENT_TOKEN_PREFIX));
+    assert_ne!(access_token, read_key);
     assert_eq!(token_resp["token_type"], "Bearer");
-    assert!(token_resp["scope"].as_str().unwrap().contains("agent:read"));
+    assert_eq!(token_resp["scope"], "agent:read");
+    assert_eq!(token_resp["expires_in"], 3600);
+
+    // Ephemeral token authenticates against /ai/auth/me and /mcp
+    app.as_agent(&["agent:read"])
+        .with_api_key(&access_token)
+        .get_ai("/ai/auth/me")
+        .await
+        .assert_ok()
+        .assert_contains("reader-agent");
+
+    let auth_mcp: Value = app
+        .as_agent(&["agent:read"])
+        .with_api_key(&access_token)
+        .post_json(
+            "/mcp",
+            &serde_json::json!({{
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {{}}
+            }}),
+        )
+        .await
+        .assert_ok()
+        .json();
+    assert!(auth_mcp["result"]["tools"].is_array());
+
+    // Scope escalation attempt during OAuth2 handshake -> 403
+    app.post_json(
+        "/ai/auth/token",
+        &serde_json::json!({{
+            "grant_type": "client_credentials",
+            "client_id": "reader-agent",
+            "client_secret": read_key,
+            "scope": "admin:delete"
+        }}),
+    )
+    .await
+    .assert_status(StatusCode::FORBIDDEN);
 
     // Mismatched client_id -> 401
     app.post_json(
@@ -532,7 +689,7 @@ async fn agent_auth_enforces_200_401_and_403() {{
             "/mcp",
             &serde_json::json!({{
                 "jsonrpc": "2.0",
-                "id": 1,
+                "id": 2,
                 "method": "tools/list",
                 "params": {{}}
             }}),
@@ -541,6 +698,17 @@ async fn agent_auth_enforces_200_401_and_403() {{
         .assert_ok()
         .json();
     assert_eq!(unauth_mcp["error"]["code"], -32001);
+
+    // Revoking the underlying key immediately invalidates the ephemeral access token
+    let mut active_reader = reader_record.into_active_model();
+    active_reader.revoked_at = Set(Some(chrono::Utc::now().fixed_offset()));
+    active_reader.update(app.db()).await.unwrap();
+
+    app.as_agent(&["agent:read"])
+        .with_api_key(&access_token)
+        .get_ai("/ai/auth/me")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
 }}
 "#,
         app = app_crate

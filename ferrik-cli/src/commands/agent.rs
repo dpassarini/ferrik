@@ -1,11 +1,11 @@
 //! Implementation of `ferrik agent:create-key` and `ferrik agent:revoke-key`.
 
 use anyhow::{bail, Context, Result};
-use chrono::Utc;
-use ferrik_core::auth::generate_agent_key;
+use chrono::{Duration, Utc};
+use ferrik_core::auth::{agent_key_prefix, generate_agent_key};
 use ferrik_core::config::DatabaseConfig;
 use ferrik_core::db;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, Value as SeaValue};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,10 @@ pub struct CreateKeyOutput {
     pub command: &'static str,
     pub id: i64,
     pub name: String,
+    pub key_prefix: String,
     pub scopes: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
     pub api_key: String,
 }
 
@@ -75,11 +78,19 @@ fn resolve_root(project_dir: Option<PathBuf>) -> Result<PathBuf> {
     Ok(root)
 }
 
-/// Executes `ferrik agent:create-key --name <name> --scopes <scopes>`.
+/// Executes `ferrik agent:create-key --name <name> --scopes <scopes> [--expires-in-days <N>]`.
 pub fn create_key(args: AgentCreateKeyArgs, json_output: bool) -> Result<()> {
+    if args.expires_in_days == Some(0) {
+        bail!("--expires-in-days must be greater than 0");
+    }
     let root = resolve_root(args.project_dir)?;
     let db_url = resolve_database_url(&root)?;
     let (raw_key, key_hash) = generate_agent_key();
+    let prefix = agent_key_prefix(&raw_key);
+    let expires_dt = args
+        .expires_in_days
+        .map(|days| (Utc::now() + Duration::days(i64::from(days))).fixed_offset());
+    let expires_str = expires_dt.map(|dt| dt.to_rfc3339());
 
     let rt = tokio::runtime::Runtime::new()?;
     let id = rt.block_on(async {
@@ -87,16 +98,23 @@ pub fn create_key(args: AgentCreateKeyArgs, json_output: bool) -> Result<()> {
             .await
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
         let backend = conn.get_database_backend();
+        let expires_val: SeaValue = match expires_dt {
+            Some(dt) => dt.into(),
+            None => SeaValue::ChronoDateTimeWithTimeZone(None),
+        };
+        let values = [
+            args.name.clone().into(),
+            prefix.clone().into(),
+            key_hash.clone().into(),
+            args.scopes.clone().into(),
+            expires_val,
+        ];
         let id = match backend {
             DatabaseBackend::Postgres => {
                 let stmt = Statement::from_sql_and_values(
                     backend,
-                    "INSERT INTO agent_keys (name, key_hash, scopes) VALUES ($1, $2, $3) RETURNING id",
-                    [
-                        args.name.clone().into(),
-                        key_hash.clone().into(),
-                        args.scopes.clone().into(),
-                    ],
+                    "INSERT INTO agent_keys (name, key_prefix, key_hash, scopes, expires_at) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                    values,
                 );
                 let row = conn
                     .query_one_raw(stmt)
@@ -109,12 +127,8 @@ pub fn create_key(args: AgentCreateKeyArgs, json_output: bool) -> Result<()> {
             _ => {
                 let stmt = Statement::from_sql_and_values(
                     backend,
-                    "INSERT INTO agent_keys (name, key_hash, scopes) VALUES (?, ?, ?)",
-                    [
-                        args.name.clone().into(),
-                        key_hash.clone().into(),
-                        args.scopes.clone().into(),
-                    ],
+                    "INSERT INTO agent_keys (name, key_prefix, key_hash, scopes, expires_at) VALUES (?, ?, ?, ?, ?)",
+                    values,
                 );
                 let res = conn
                     .execute_raw(stmt)
@@ -131,15 +145,23 @@ pub fn create_key(args: AgentCreateKeyArgs, json_output: bool) -> Result<()> {
         command: "agent:create-key",
         id,
         name: args.name,
+        key_prefix: prefix,
         scopes: args.scopes,
+        expires_at: expires_str,
         api_key: raw_key,
     };
 
     if json_output {
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
-        println!("Created Agent API key '{}' (id: {})", out.name, out.id);
+        println!(
+            "Created Agent API key '{}' (id: {}, prefix: {})",
+            out.name, out.id, out.key_prefix
+        );
         println!("  Scopes:  {}", out.scopes);
+        if let Some(exp) = &out.expires_at {
+            println!("  Expires: {}", exp);
+        }
         println!("  API Key: {}  (store securely — shown once)", out.api_key);
     }
     Ok(())

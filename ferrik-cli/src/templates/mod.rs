@@ -184,6 +184,7 @@ host = "127.0.0.1"
 port = 3000
 ai_discovery = true
 mcp_enabled = true
+mcp_allow_anonymous = false
 "#,
         app = ctx.app_name
     )
@@ -204,6 +205,20 @@ pub fn env_file(ctx: &NewAppContext) -> String {
         r#"FERRIK_ENV=development
 FERRIK_HOST=127.0.0.1
 FERRIK_PORT=3000
+FERRIK_SECRET_KEY={secret}
+DATABASE_URL={url}
+"#,
+        secret = ferrik_core::config::generate_secret_key(),
+        url = ctx.db.default_url(&ctx.app_name)
+    )
+}
+
+pub fn env_example_file(ctx: &NewAppContext) -> String {
+    format!(
+        r#"FERRIK_ENV=development
+FERRIK_HOST=127.0.0.1
+FERRIK_PORT=3000
+FERRIK_SECRET_KEY=replace-with-32-byte-hex-secret-in-production
 DATABASE_URL={url}
 "#,
         url = ctx.db.default_url(&ctx.app_name)
@@ -414,11 +429,15 @@ use crate::AppState;
 pub fn register(state: AppState) -> Router {
     let ai_discovery = state.config.ai_discovery;
     let mcp_enabled = state.config.mcp_enabled;
+    let mcp_allow_anonymous = state.config.mcp_allow_anonymous;
+    let mcp_allowed_origins = state.config.mcp_allowed_origins.clone();
 
     let mut manifest = AgentManifest::new(state.config.name.clone(), env!("CARGO_PKG_VERSION"));
     // ferrik:manifest
 
-    let mut mcp_server = McpServer::from_manifest(&manifest);
+    let mut mcp_server = McpServer::from_manifest(&manifest)
+        .with_auth_required(!mcp_allow_anonymous)
+        .with_allowed_origins(mcp_allowed_origins);
     // ferrik:mcp
 
     let mut router = Router::new()

@@ -57,16 +57,31 @@ pub fn generate(
     register_mod(&models_mod, &snake_name)?;
     files_modified.push("src/models/mod.rs".to_string());
 
-    // 3. Write SeaORM migration
-    let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
-    let migration_module = format!("m{}_create_{}", timestamp, table_name);
+    // 3. Write SeaORM migration (reuse existing `m*_create_<table>` if present on --force)
+    let migration_src_dir = root.join("migration/src");
+    fs::create_dir_all(&migration_src_dir)?;
+    let existing_migration = find_existing_create_migration(&migration_src_dir, &table_name)?;
+    if existing_migration.is_some() && !force {
+        bail!(
+            "Migration for table '{}' already exists (pass --force to overwrite)",
+            table_name
+        );
+    }
+
+    let migration_module = match existing_migration {
+        Some(existing_mod) => existing_mod,
+        None => {
+            let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
+            format!("m{}_create_{}", timestamp, table_name)
+        }
+    };
     let migration_rel = format!("migration/src/{}.rs", migration_module);
     let migration_path = root.join(&migration_rel);
-    fs::write(
+    write_generated_file(
         &migration_path,
-        render_migration_rs(&table_name, fields),
-    )
-    .with_context(|| format!("Failed to write {}", migration_path.display()))?;
+        &render_migration_rs(&table_name, fields),
+        force,
+    )?;
     files_created.push(migration_rel);
 
     // 4. Register migration in migration/src/lib.rs
@@ -96,10 +111,10 @@ pub fn generate(
         let app_crate = detect_crate_name(root)?;
         let test_rel = format!("tests/models/{}_test.rs", snake_name);
         let test_path = root.join(&test_rel);
-        fs::create_dir_all(root.join("tests/models"))?;
-        fs::write(
+        write_generated_file(
             &test_path,
-            render_model_test_rs(&app_crate, &snake_name, &model_name, fields),
+            &render_model_test_rs(&app_crate, &snake_name, &model_name, fields),
+            force,
         )?;
         files_created.push(test_rel);
 
@@ -116,6 +131,28 @@ pub fn generate(
         files_created,
         files_modified,
     })
+}
+
+fn find_existing_create_migration(migration_src_dir: &Path, table_name: &str) -> Result<Option<String>> {
+    if !migration_src_dir.exists() {
+        return Ok(None);
+    }
+    let suffix = format!("_create_{}.rs", table_name);
+    for entry in fs::read_dir(migration_src_dir)? {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        if let Some(prefix) = name_str.strip_suffix(&suffix) {
+            if let Some(ts) = prefix.strip_prefix('m') {
+                if !ts.is_empty() && ts.chars().all(|c| c.is_ascii_digit() || c == '_') {
+                    return Ok(Some(name_str.trim_end_matches(".rs").to_string()));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Reads the `[package] name = "..."` from `Cargo.toml`.

@@ -17,7 +17,8 @@ use std::io::{BufRead, Write};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-use crate::auth::{extract_raw_api_key, hash_agent_key, AgentKeyStore, AgentPrincipal};
+use crate::auth::{extract_raw_api_key, resolve_agent_credential, AgentKeyStore, AgentPrincipal};
+use crate::config::ephemeral_dev_secret;
 use crate::discovery::AgentManifest;
 
 /// MCP protocol version advertised during `initialize`.
@@ -114,12 +115,17 @@ pub struct McpServer {
     tool_handlers: HashMap<String, ToolHandler>,
     resource_handlers: HashMap<String, ResourceHandler>,
     key_store: Option<Arc<dyn AgentKeyStore>>,
+    secret_key: String,
+    allowed_origins: Vec<String>,
     require_auth: bool,
 }
 
 impl McpServer {
     /// Builds an [`McpServer`] automatically mapping `.ai` GET endpoints to MCP Resources
     /// (`ferrik://<name>`) and manifest actions to MCP Tools.
+    ///
+    /// By default, HTTP `/mcp` authentication is **enabled** (`require_auth = true`).
+    /// Call [`McpServer::with_auth_required`]`(false)` to explicitly opt into anonymous HTTP access.
     pub fn from_manifest(manifest: &AgentManifest) -> Self {
         let resources = manifest
             .endpoints
@@ -144,13 +150,10 @@ impl McpServer {
             .map(|a| McpTool {
                 name: a.name.clone(),
                 description: a.description.clone(),
-                input_schema: a.input_schema.clone().unwrap_or_else(|| {
-                    json!({
-                        "type": "object",
-                        "properties": {},
-                        "additionalProperties": false
-                    })
-                }),
+                input_schema: enrich_tool_schema_with_path_params(
+                    a.input_schema.clone(),
+                    &a.path,
+                ),
                 method: a.method.clone(),
                 route_path: a.path.clone(),
             })
@@ -164,18 +167,32 @@ impl McpServer {
             tool_handlers: HashMap::new(),
             resource_handlers: HashMap::new(),
             key_store: None,
-            require_auth: false,
+            secret_key: ephemeral_dev_secret().to_string(),
+            allowed_origins: Vec::new(),
+            require_auth: true,
         }
     }
 
-    /// Configures an [`AgentKeyStore`] and enforces Agent API key authentication on `/mcp`.
+    /// Configures an [`AgentKeyStore`] and enforces Agent API key / access token authentication on `/mcp`.
     pub fn with_key_store(mut self, store: Arc<dyn AgentKeyStore>) -> Self {
         self.key_store = Some(store);
         self.require_auth = true;
         self
     }
 
-    /// Controls whether `/mcp` requires a valid Agent API key.
+    /// Configures the HMAC secret key used to verify ephemeral `ferrik_at_...` OAuth2 access tokens.
+    pub fn with_secret_key(mut self, secret: impl Into<String>) -> Self {
+        self.secret_key = secret.into();
+        self
+    }
+
+    /// Configures additional allowed `Origin` header values for browser-initiated `/mcp` calls.
+    pub fn with_allowed_origins(mut self, origins: Vec<String>) -> Self {
+        self.allowed_origins = origins;
+        self
+    }
+
+    /// Controls whether HTTP `/mcp` requires a valid Agent API key or access token.
     pub fn with_auth_required(mut self, required: bool) -> Self {
         self.require_auth = required;
         self
@@ -312,24 +329,23 @@ impl McpServer {
         if !self.require_auth && self.key_store.is_none() {
             return Ok(None);
         }
-        let Some(raw_key) = extract_raw_api_key(headers) else {
-            return Err(JsonRpcError {
-                code: -32001,
-                message: "Unauthorized: valid Agent API key required".to_string(),
-            });
-        };
         let Some(store) = &self.key_store else {
             return Err(JsonRpcError {
                 code: -32001,
-                message: "Unauthorized: AgentKeyStore is not configured on MCP server".to_string(),
+                message: "Unauthorized: AgentKeyStore is not configured on MCP server (run `ferrik generate agent_auth` or set `mcp_allow_anonymous = true` in config/app.toml)".to_string(),
             });
         };
-        let key_hash = hash_agent_key(&raw_key);
-        match store.resolve_by_hash(&key_hash).await {
+        let Some(raw_credential) = extract_raw_api_key(headers) else {
+            return Err(JsonRpcError {
+                code: -32001,
+                message: "Unauthorized: valid Agent API key or access token required".to_string(),
+            });
+        };
+        match resolve_agent_credential(&raw_credential, store.as_ref(), &self.secret_key).await {
             Ok(Some(principal)) => Ok(Some(principal)),
             Ok(None) => Err(JsonRpcError {
                 code: -32001,
-                message: "Unauthorized: invalid or revoked Agent API key".to_string(),
+                message: "Unauthorized: invalid, expired, or revoked Agent credentials".to_string(),
             }),
             Err(err) => Err(JsonRpcError {
                 code: -32001,
@@ -479,6 +495,101 @@ fn route_resource_scope(route_path: &str, action: &str) -> Option<String> {
     Some(format!("{}:{}", seg, action))
 }
 
+fn extract_path_param_names(route_path: &str) -> Vec<String> {
+    let mut params = Vec::new();
+    let mut rest = route_path;
+    while let Some(open) = rest.find('{') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('}') else {
+            break;
+        };
+        let name = &after_open[..close];
+        if !name.is_empty() && !params.iter().any(|p| p == name) {
+            params.push(name.to_string());
+        }
+        rest = &after_open[close + 1..];
+    }
+    params
+}
+
+fn enrich_tool_schema_with_path_params(base_schema: Option<Value>, route_path: &str) -> Value {
+    let path_params = extract_path_param_names(route_path);
+    let mut schema = base_schema.unwrap_or_else(|| {
+        json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        })
+    });
+
+    if path_params.is_empty() {
+        return schema;
+    }
+
+    if let Some(obj) = schema.as_object_mut() {
+        let props = obj
+            .entry("properties")
+            .or_insert_with(|| json!({}));
+        if let Some(props_map) = props.as_object_mut() {
+            for param in &path_params {
+                props_map.entry(param.clone()).or_insert_with(|| {
+                    json!({
+                        "type": ["integer", "string"],
+                        "description": format!("Path parameter '{}'", param)
+                    })
+                });
+            }
+        }
+
+        let required = obj
+            .entry("required")
+            .or_insert_with(|| json!([]));
+        if let Some(req_arr) = required.as_array_mut() {
+            for param in &path_params {
+                if !req_arr.iter().any(|v| v.as_str() == Some(param.as_str())) {
+                    req_arr.push(Value::String(param.clone()));
+                }
+            }
+        }
+    }
+
+    schema
+}
+
+fn sanitize_and_encode_path_segment(param_name: &str, raw: &str) -> Result<String, String> {
+    if raw.is_empty() {
+        return Err(format!(
+            "Invalid path parameter '{}': value cannot be empty",
+            param_name
+        ));
+    }
+    if raw == "." || raw == ".." || raw.contains("..") {
+        return Err(format!(
+            "Invalid path parameter '{}': relative path traversal is not allowed",
+            param_name
+        ));
+    }
+    if raw
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | '?' | '#' | '%') || c.is_whitespace() || c.is_ascii_control())
+    {
+        return Err(format!(
+            "Invalid path parameter '{}': contains forbidden URI delimiter or control characters",
+            param_name
+        ));
+    }
+
+    let mut encoded = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(b));
+        } else {
+            encoded.push_str(&format!("%{:02X}", b));
+        }
+    }
+    Ok(encoded)
+}
+
 fn substitute_path_params(route_path: &str, arguments: &mut Value) -> Result<String, String> {
     let mut resolved = route_path.to_string();
     let mut start = 0;
@@ -493,16 +604,101 @@ fn substitute_path_params(route_path: &str, arguments: &mut Value) -> Result<Str
             .as_object_mut()
             .and_then(|map| map.remove(&param_name))
             .ok_or_else(|| format!("Missing required path parameter '{}'", param_name))?;
-        let val_str = match val {
+        let raw_str = match val {
             Value::String(s) => s,
             Value::Number(n) => n.to_string(),
             Value::Bool(b) => b.to_string(),
-            other => other.to_string(),
+            Value::Null => {
+                return Err(format!(
+                    "Invalid path parameter '{}': value cannot be null",
+                    param_name
+                ))
+            }
+            _ => {
+                return Err(format!(
+                    "Invalid path parameter '{}': must be a scalar string or integer",
+                    param_name
+                ))
+            }
         };
-        resolved.replace_range(abs_open..=abs_close, &val_str);
-        start = abs_open + val_str.len();
+        let safe_seg = sanitize_and_encode_path_segment(&param_name, &raw_str)?;
+        resolved.replace_range(abs_open..=abs_close, &safe_seg);
+        start = abs_open + safe_seg.len();
     }
     Ok(resolved)
+}
+
+fn parse_origin_authority(origin: &str) -> Option<(&str, &str)> {
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))?;
+    let authority = rest.split('/').next()?;
+    if authority.is_empty() {
+        return None;
+    }
+    let host_only = if let Some(bracketed) = authority.strip_prefix('[') {
+        let end = bracketed.find(']')?;
+        &authority[..=end + 1]
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    Some((authority, host_only))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+}
+
+/// Validates `Origin` and `Sec-Fetch-Site` headers on HTTP `/mcp` requests to prevent
+/// cross-origin browser CSRF and localhost DNS rebinding attacks.
+pub fn validate_mcp_origin(headers: &HeaderMap, allowed_origins: &[String]) -> Result<(), String> {
+    if let Some(origin_val) = headers.get(header::ORIGIN) {
+        let origin = origin_val
+            .to_str()
+            .map_err(|_| "Forbidden: malformed Origin header".to_string())?
+            .trim()
+            .trim_end_matches('/');
+
+        if allowed_origins
+            .iter()
+            .any(|allowed| allowed.trim_end_matches('/').eq_ignore_ascii_case(origin))
+        {
+            return Ok(());
+        }
+
+        let Some((origin_authority, origin_host)) = parse_origin_authority(origin) else {
+            return Err(format!("Forbidden: untrusted Origin '{}'", origin));
+        };
+
+        if !is_loopback_host(origin_host) {
+            return Err(format!(
+                "Forbidden: Origin '{}' is not in mcp_allowed_origins",
+                origin
+            ));
+        }
+
+        if let Some(host_val) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+            if !host_val.trim().eq_ignore_ascii_case(origin_authority) {
+                return Err(format!(
+                    "Forbidden: Origin '{}' does not match Host '{}'",
+                    origin,
+                    host_val.trim()
+                ));
+            }
+        }
+        return Ok(());
+    }
+
+    if let Some(fetch_site) = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+    {
+        if fetch_site.trim().eq_ignore_ascii_case("cross-site") {
+            return Err("Forbidden: cross-site browser request to /mcp rejected".to_string());
+        }
+    }
+
+    Ok(())
 }
 
 async fn proxy_tool_call(
@@ -648,6 +844,13 @@ pub fn mount_mcp(app_router: Router, server: McpServer) -> Router {
         get(move |headers: HeaderMap| {
             let srv = sse_server.clone();
             async move {
+                if let Err(msg) = validate_mcp_origin(&headers, &srv.allowed_origins) {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(JsonRpcResponse::err(None, -32001, msg)),
+                    )
+                        .into_response();
+                }
                 if let Err(err) = srv.authenticate(&headers).await {
                     return (
                         StatusCode::UNAUTHORIZED,
@@ -672,7 +875,16 @@ pub fn mount_mcp(app_router: Router, server: McpServer) -> Router {
         .post(move |headers: HeaderMap, Json(req): Json<JsonRpcRequest>| {
             let srv = post_server.clone();
             let router = proxy_router.clone();
-            async move { Json(srv.handle_http_request(req, &headers, Some(router)).await) }
+            async move {
+                if let Err(msg) = validate_mcp_origin(&headers, &srv.allowed_origins) {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(JsonRpcResponse::err(req.id, -32001, msg)),
+                    )
+                        .into_response();
+                }
+                Json(srv.handle_http_request(req, &headers, Some(router)).await).into_response()
+            }
         }),
     );
 
@@ -695,6 +907,13 @@ where
         get(move |headers: HeaderMap| {
             let srv = sse_server.clone();
             async move {
+                if let Err(msg) = validate_mcp_origin(&headers, &srv.allowed_origins) {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(JsonRpcResponse::err(None, -32001, msg)),
+                    )
+                        .into_response();
+                }
                 if let Err(err) = srv.authenticate(&headers).await {
                     return (
                         StatusCode::UNAUTHORIZED,
@@ -718,7 +937,16 @@ where
         })
         .post(move |headers: HeaderMap, Json(req): Json<JsonRpcRequest>| {
             let srv = post_server.clone();
-            async move { Json(srv.handle_http_request(req, &headers, None).await) }
+            async move {
+                if let Err(msg) = validate_mcp_origin(&headers, &srv.allowed_origins) {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(JsonRpcResponse::err(req.id, -32001, msg)),
+                    )
+                        .into_response();
+                }
+                Json(srv.handle_http_request(req, &headers, None).await).into_response()
+            }
         }),
     )
 }
@@ -815,7 +1043,24 @@ mod tests {
 
     #[tokio::test]
     async fn mounts_http_and_sse_mcp_endpoint() {
-        let server = sample_server();
+        // Default server requires auth and rejects anonymous HTTP /mcp calls
+        let default_server = sample_server();
+        let locked_app =
+            TestApp::spawn_with(move |_db| async move { mcp_router(default_server) }).await;
+        locked_app
+            .get_html("/mcp")
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+        let denied: Value = locked_app
+            .as_agent(&["posts:write"])
+            .call_mcp_tool("posts_create", json!({ "title": "Denied" }))
+            .await
+            .assert_ok()
+            .json();
+        assert_eq!(denied["error"]["code"], -32001);
+
+        // Explicit anonymous opt-in allows local unauthenticated calls
+        let server = sample_server().with_auth_required(false);
         let app = TestApp::spawn_with(move |_db| async move { mcp_router(server) }).await;
 
         app.get_html("/mcp")
@@ -835,5 +1080,106 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Remote MCP"));
+    }
+
+    #[test]
+    fn enriches_path_params_in_tool_schemas_and_blocks_traversal() {
+        let manifest = AgentManifest::new("sec_app", "0.1.0")
+            .with_action(ActionAffordance::with_schema::<CreatePostInput>(
+                "update_post",
+                "PUT",
+                "/posts/{id}",
+                "Update post",
+            ))
+            .with_action(ActionAffordance::new(
+                "delete_post",
+                "DELETE",
+                "/posts/{id}",
+                "Delete post",
+            ));
+        let server = McpServer::from_manifest(&manifest);
+
+        for tool_name in ["update_post", "delete_post"] {
+            let tool = server.tools.iter().find(|t| t.name == tool_name).unwrap();
+            assert!(tool.input_schema["properties"].get("id").is_some());
+            assert!(tool.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "id"));
+        }
+
+        // Valid path substitution removes `id` from body arguments
+        let mut ok_args = json!({ "id": 42, "title": "Clean" });
+        assert_eq!(
+            substitute_path_params("/posts/{id}", &mut ok_args).unwrap(),
+            "/posts/42"
+        );
+        assert!(ok_args.get("id").is_none());
+
+        // Traversal, delimiters, control chars, empty, and null values must be rejected
+        for bad in [
+            json!({ "id": "../admin/1" }),
+            json!({ "id": ".." }),
+            json!({ "id": "." }),
+            json!({ "id": "1/2" }),
+            json!({ "id": "1\\2" }),
+            json!({ "id": "1?admin=true" }),
+            json!({ "id": "1#frag" }),
+            json!({ "id": "1%2f2" }),
+            json!({ "id": "1 2" }),
+            json!({ "id": "" }),
+            json!({ "id": null }),
+            json!({ "id": ["array"] }),
+        ] {
+            let mut candidate = bad;
+            assert!(
+                substitute_path_params("/posts/{id}", &mut candidate).is_err(),
+                "Expected traversal/delimiter rejection for {:?}",
+                candidate
+            );
+        }
+    }
+
+    #[test]
+    fn validates_mcp_origin_against_cross_origin_and_dns_rebinding() {
+        let allowed = vec!["https://studio.ferrik.dev".to_string()];
+
+        // Non-browser CLI client (no Origin, no Sec-Fetch-Site) -> allowed
+        let empty = HeaderMap::new();
+        assert!(validate_mcp_origin(&empty, &allowed).is_ok());
+
+        // Loopback Origin matching Host -> allowed
+        let mut local = HeaderMap::new();
+        local.insert(header::ORIGIN, "http://127.0.0.1:3000".parse().unwrap());
+        local.insert(header::HOST, "127.0.0.1:3000".parse().unwrap());
+        assert!(validate_mcp_origin(&local, &allowed).is_ok());
+
+        // Configured allowed origin -> allowed
+        let mut whitelisted = HeaderMap::new();
+        whitelisted.insert(header::ORIGIN, "https://studio.ferrik.dev".parse().unwrap());
+        assert!(validate_mcp_origin(&whitelisted, &allowed).is_ok());
+
+        // Cross-origin attacker -> rejected
+        let mut attacker = HeaderMap::new();
+        attacker.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+        attacker.insert(header::HOST, "127.0.0.1:3000".parse().unwrap());
+        assert!(validate_mcp_origin(&attacker, &allowed).is_err());
+
+        // DNS rebinding (Origin == Host, but non-loopback and not in allowed_origins) -> rejected
+        let mut rebind = HeaderMap::new();
+        rebind.insert(header::ORIGIN, "http://rebind.evil.com:3000".parse().unwrap());
+        rebind.insert(header::HOST, "rebind.evil.com:3000".parse().unwrap());
+        assert!(validate_mcp_origin(&rebind, &allowed).is_err());
+
+        // Sandboxed iframe `Origin: null` -> rejected
+        let mut null_origin = HeaderMap::new();
+        null_origin.insert(header::ORIGIN, "null".parse().unwrap());
+        assert!(validate_mcp_origin(&null_origin, &allowed).is_err());
+
+        // Cross-site Fetch Metadata without allowed Origin -> rejected
+        let mut cross_site = HeaderMap::new();
+        cross_site.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(validate_mcp_origin(&cross_site, &allowed).is_err());
     }
 }

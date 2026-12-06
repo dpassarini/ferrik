@@ -85,12 +85,24 @@ fn agent_auth_keys_and_mcp_server_end_to_end() {
     })
     .expect("db migrate failed");
 
-    // 5. Create and revoke an Agent API key via CLI
+    // 5. Create and revoke an Agent API key via CLI (including --expires-in-days validation)
+    assert!(ferrik_cli::execute(Cli {
+        json: true,
+        command: Commands::AgentCreateKey(AgentCreateKeyArgs {
+            name: "invalid-zero-ttl".to_string(),
+            scopes: "agent:read".to_string(),
+            expires_in_days: Some(0),
+            project_dir: Some(app_dir.clone()),
+        }),
+    })
+    .is_err());
+
     ferrik_cli::execute(Cli {
         json: true,
         command: Commands::AgentCreateKey(AgentCreateKeyArgs {
             name: "ci-bot".to_string(),
             scopes: "agent:read,posts:write".to_string(),
+            expires_in_days: Some(30),
             project_dir: Some(app_dir.clone()),
         }),
     })
@@ -138,11 +150,147 @@ fn agent_auth_keys_and_mcp_server_end_to_end() {
         .any(|r| r["uri"] == "ferrik://posts"));
 
     let tools: Value = serde_json::from_str(&lines[1]).unwrap();
-    assert!(tools["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|t| t["name"] == "create_post"));
+    let tool_arr = tools["result"]["tools"].as_array().unwrap();
+    assert!(tool_arr.iter().any(|t| t["name"] == "create_post"));
+    let delete_tool = tool_arr.iter().find(|t| t["name"] == "delete_post").unwrap();
+    assert!(delete_tool["inputSchema"]["properties"].get("id").is_some());
+
+    // 7. Add live HTTP MCP `tools/call` + scope + traversal + Origin test against scaffolded Post controller
+    std::fs::write(
+        app_dir.join("tests/mcp_scaffold_security_test.rs"),
+        r#"use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use ferrik::config::AppConfig;
+use ferrik::prelude::{agent_key_prefix, generate_agent_key};
+use ferrik::testing::TestApp;
+use migration::{Migrator, MigratorTrait};
+use sea_orm::{ActiveModelTrait, Set};
+use serde_json::{json, Value};
+
+#[tokio::test]
+async fn mcp_http_proxies_authenticated_crud_and_enforces_scopes_traversal_and_origin() {
+    let app = TestApp::spawn_with(|db| async move {
+        Migrator::up(&db, None).await.expect("migrations failed");
+        secure_app::build_router(db, AppConfig::default())
+    })
+    .await;
+
+    let (writer_key, writer_hash) = generate_agent_key();
+    let (reader_key, reader_hash) = generate_agent_key();
+
+    secure_app::models::agent_key::ActiveModel {
+        name: Set("mcp-writer".into()),
+        key_prefix: Set(agent_key_prefix(&writer_key)),
+        key_hash: Set(writer_hash),
+        scopes: Set("posts:read,posts:write".into()),
+        ..Default::default()
+    }
+    .insert(app.db())
+    .await
+    .unwrap();
+
+    secure_app::models::agent_key::ActiveModel {
+        name: Set("mcp-reader".into()),
+        key_prefix: Set(agent_key_prefix(&reader_key)),
+        key_hash: Set(reader_hash),
+        scopes: Set("posts:read".into()),
+        ..Default::default()
+    }
+    .insert(app.db())
+    .await
+    .unwrap();
+
+    // 1. Read-only agent cannot call `create_post` -> JSON-RPC -32001 Forbidden
+    let forbidden: Value = app
+        .as_agent(&["posts:read"])
+        .with_api_key(&reader_key)
+        .call_mcp_tool("create_post", json!({ "title": "Nope", "body": "Denied" }))
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(forbidden["error"]["code"], -32001);
+
+    // 2. Writer agent creates a Post via live `/mcp` `tools/call`
+    let created: Value = app
+        .as_agent(&["posts:write"])
+        .with_api_key(&writer_key)
+        .call_mcp_tool(
+            "create_post",
+            json!({ "title": "MCP Created", "body": "Real controller write" }),
+        )
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(created["result"]["isError"], false);
+
+    let posts: Value = app.get_json("/posts.json").await.assert_ok().json();
+    assert_eq!(posts.as_array().unwrap().len(), 1);
+    let post_id = posts[0]["id"].as_i64().unwrap();
+    assert_eq!(posts[0]["title"], "MCP Created");
+
+    // 3. Writer agent updates Post via `update_post` (substituting `{id}` path param)
+    let updated: Value = app
+        .as_agent(&["posts:write"])
+        .with_api_key(&writer_key)
+        .call_mcp_tool(
+            "update_post",
+            json!({ "id": post_id, "title": "MCP Updated", "body": "Edited body" }),
+        )
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(updated["result"]["isError"], false);
+
+    let after_update: Value = app.get_json("/posts.json").await.assert_ok().json();
+    assert_eq!(after_update[0]["title"], "MCP Updated");
+
+    // 4. Path traversal attempt in `id` is blocked with -32602 Invalid params
+    let traversal: Value = app
+        .as_agent(&["posts:write"])
+        .with_api_key(&writer_key)
+        .call_mcp_tool("delete_post", json!({ "id": "../ai/auth/me" }))
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(traversal["error"]["code"], -32602);
+
+    // 5. Untrusted browser Origin header is rejected with HTTP 403 Forbidden
+    let cross_origin_req = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, "https://attacker.example")
+        .header(header::AUTHORIZATION, format!("Bearer {}", writer_key))
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tools/list",
+                "params": {}
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    app.request(cross_origin_req)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+
+    // 6. Writer agent deletes Post via `delete_post`
+    let deleted: Value = app
+        .as_agent(&["posts:write"])
+        .with_api_key(&writer_key)
+        .call_mcp_tool("delete_post", json!({ "id": post_id }))
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(deleted["result"]["isError"], false);
+
+    let after_delete: Value = app.get_json("/posts.json").await.assert_ok().json();
+    assert!(after_delete.as_array().unwrap().is_empty());
+}
+"#,
+    )
+    .unwrap();
 
     // 7. Run ferrik check & ferrik test inside the generated app (runs agent_auth_test.rs!)
     ferrik_cli::execute(Cli {

@@ -1,9 +1,30 @@
 //! Configuration loaders for Ferrik applications (`config/app.toml`, `config/database.toml`, and `.env`).
 
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use crate::error::AppError;
+
+static EPHEMERAL_DEV_SECRET: LazyLock<String> = LazyLock::new(generate_secret_key);
+
+/// Generates a new cryptographically random 256-bit (64-char hex) application secret key.
+pub fn generate_secret_key() -> String {
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+/// Returns the per-process ephemeral secret key used in development/test when no explicit
+/// `FERRIK_SECRET_KEY` is configured.
+pub fn ephemeral_dev_secret() -> &'static str {
+    EPHEMERAL_DEV_SECRET.as_str()
+}
+
+fn default_secret_key() -> String {
+    ephemeral_dev_secret().to_string()
+}
 
 /// Top-level application settings from `config/app.toml` and environment overrides.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -19,6 +40,15 @@ pub struct AppConfig {
     pub ai_discovery: bool,
     #[serde(default = "default_true")]
     pub mcp_enabled: bool,
+    /// When `false` (the default), HTTP `/mcp` requires a valid Agent API key or access token.
+    #[serde(default)]
+    pub mcp_allow_anonymous: bool,
+    /// Explicit additional `Origin` values permitted to call `/mcp` from browser contexts.
+    #[serde(default)]
+    pub mcp_allowed_origins: Vec<String>,
+    /// Secret key used to sign ephemeral OAuth2 access tokens (`FERRIK_SECRET_KEY`).
+    #[serde(default = "default_secret_key", skip_serializing)]
+    pub secret_key: String,
 }
 
 fn default_env() -> String {
@@ -46,13 +76,17 @@ impl Default for AppConfig {
             port: default_port(),
             ai_discovery: true,
             mcp_enabled: true,
+            mcp_allow_anonymous: false,
+            mcp_allowed_origins: Vec::new(),
+            secret_key: default_secret_key(),
         }
     }
 }
 
 impl AppConfig {
     /// Loads application configuration from `config/app.toml` (if present) and applies
-    /// environment variable overrides (`FERRIK_ENV`, `FERRIK_HOST`, `FERRIK_PORT`, `PORT`).
+    /// environment variable overrides (`FERRIK_ENV`, `FERRIK_HOST`, `FERRIK_PORT`, `PORT`,
+    /// `FERRIK_SECRET_KEY`, `FERRIK_MCP_ALLOW_ANONYMOUS`).
     pub fn load() -> Result<Self, AppError> {
         let _ = dotenvy::dotenv();
         Self::load_from_path(Path::new("config/app.toml"))
@@ -60,9 +94,20 @@ impl AppConfig {
 
     /// Loads application configuration from a specific TOML path and applies env overrides.
     pub fn load_from_path(path: &Path) -> Result<Self, AppError> {
-        let mut cfg = if path.exists() {
-            let content = std::fs::read_to_string(path)
-                .map_err(|e| AppError::Config(format!("Failed to read {}: {}", path.display(), e)))?;
+        let raw_content = if path.exists() {
+            Some(
+                std::fs::read_to_string(path).map_err(|e| {
+                    AppError::Config(format!("Failed to read {}: {}", path.display(), e))
+                })?,
+            )
+        } else {
+            None
+        };
+        let has_toml_secret = raw_content
+            .as_deref()
+            .is_some_and(|c| c.lines().any(|l| l.trim_start().starts_with("secret_key")));
+
+        let mut cfg = if let Some(content) = raw_content {
             toml::from_str::<AppConfig>(&content)
                 .map_err(|e| AppError::Config(format!("Invalid {}: {}", path.display(), e)))?
         } else {
@@ -82,6 +127,35 @@ impl AppConfig {
         if let Ok(port_str) = std::env::var("FERRIK_PORT").or_else(|_| std::env::var("PORT")) {
             if let Ok(port) = port_str.parse::<u16>() {
                 cfg.port = port;
+            }
+        }
+        if let Ok(anon) = std::env::var("FERRIK_MCP_ALLOW_ANONYMOUS") {
+            match anon.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" => cfg.mcp_allow_anonymous = true,
+                "false" | "0" | "no" => cfg.mcp_allow_anonymous = false,
+                _ => {}
+            }
+        }
+
+        let has_env_secret = match std::env::var("FERRIK_SECRET_KEY") {
+            Ok(secret) if !secret.trim().is_empty() => {
+                cfg.secret_key = secret.trim().to_string();
+                true
+            }
+            _ => false,
+        };
+
+        if cfg.environment.eq_ignore_ascii_case("production") {
+            if !(has_env_secret || has_toml_secret) {
+                return Err(AppError::Config(
+                    "FERRIK_SECRET_KEY must be explicitly set in production mode".to_string(),
+                ));
+            }
+            if cfg.secret_key.len() < 32 {
+                return Err(AppError::Config(
+                    "FERRIK_SECRET_KEY must be at least 32 characters in production mode"
+                        .to_string(),
+                ));
             }
         }
 
@@ -204,5 +278,38 @@ mod tests {
         std::fs::write(&bad_path, "not valid = [toml").unwrap();
         assert!(AppConfig::load_from_path(&bad_path).is_err());
         assert!(DatabaseConfig::load_from_path(&bad_path).is_err());
+    }
+
+    #[test]
+    fn enforces_explicit_strong_secret_key_in_production() {
+        let dir = tempdir().unwrap();
+        std::env::remove_var("FERRIK_SECRET_KEY");
+
+        let missing_secret = dir.path().join("prod_missing.toml");
+        std::fs::write(&missing_secret, "name = \"prod_app\"\nenvironment = \"production\"\n")
+            .unwrap();
+        assert!(AppConfig::load_from_path(&missing_secret).is_err());
+
+        let short_secret = dir.path().join("prod_short.toml");
+        std::fs::write(
+            &short_secret,
+            "name = \"prod_app\"\nenvironment = \"production\"\nsecret_key = \"too-short\"\n",
+        )
+        .unwrap();
+        assert!(AppConfig::load_from_path(&short_secret).is_err());
+
+        let strong = generate_secret_key();
+        assert_eq!(strong.len(), 64);
+        let valid_prod = dir.path().join("prod_valid.toml");
+        std::fs::write(
+            &valid_prod,
+            format!(
+                "name = \"prod_app\"\nenvironment = \"production\"\nsecret_key = \"{}\"\n",
+                strong
+            ),
+        )
+        .unwrap();
+        let loaded = AppConfig::load_from_path(&valid_prod).unwrap();
+        assert_eq!(loaded.secret_key, strong);
     }
 }

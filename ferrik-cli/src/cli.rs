@@ -264,6 +264,10 @@ pub struct AgentCreateKeyArgs {
     #[arg(long)]
     pub scopes: String,
 
+    /// Optional key lifetime in days (omit for non-expiring key).
+    #[arg(long)]
+    pub expires_in_days: Option<u32>,
+
     /// Target Ferrik project directory (defaults to current working directory).
     #[arg(long)]
     pub project_dir: Option<PathBuf>,

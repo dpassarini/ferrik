@@ -19,10 +19,15 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Re-exports of commonly used crates and Ferrik primitives.
 pub mod prelude {
     pub use crate::auth::{
-        generate_agent_key, hash_agent_key, parse_scopes, AgentKeyStore, AgentPrincipal, AuthActor,
+        agent_key_prefix, constant_time_eq, generate_agent_key, hash_agent_key, hmac_sha256,
+        issue_agent_access_token, parse_scopes, resolve_agent_credential,
+        verify_agent_access_token, AgentKeyStore, AgentPrincipal, AgentTokenClaims, AuthActor,
         HasAgentKeyStore, OAuthTokenRequest, OAuthTokenResponse, UserSession, AGENT_KEY_PREFIX,
+        AGENT_TOKEN_PREFIX, DEFAULT_OAUTH_TOKEN_TTL_SECS,
     };
-    pub use crate::config::{AppConfig, DatabaseConfig};
+    pub use crate::config::{
+        ephemeral_dev_secret, generate_secret_key, AppConfig, DatabaseConfig,
+    };
     pub use crate::db;
     pub use crate::discovery::{
         discovery_link_header, discovery_router, AgentEndpoint, AgentManifest,

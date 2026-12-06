@@ -1,13 +1,14 @@
 //! Generator for `ferrik generate scaffold <ModelName> <field:type...>`.
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use std::fs;
 use std::path::Path;
 
-use crate::generators::fields::{pluralize, to_pascal_case, FieldSpec, FieldType};
+use crate::generators::fields::{pluralize, to_pascal_case, to_snake_case, FieldSpec, FieldType};
 use crate::generators::metadata::{
     ensure_route_import, inject_before_marker, register_mod, register_test_mod,
-    upsert_manifest_routes_and_tools, write_generated_file, ManifestMcpTool, ManifestRoute,
+    remove_fenced_blocks_by_prefix, upsert_fenced_block, upsert_manifest_routes_and_tools,
+    write_generated_file, ManifestMcpTool, ManifestRoute,
 };
 use crate::generators::model::{self, detect_crate_name};
 
@@ -29,6 +30,17 @@ pub fn generate(
     skip_tests: bool,
     force: bool,
 ) -> Result<GeneratedScaffold> {
+    let preview_plural = pluralize(&to_snake_case(raw_name));
+    let routes_rs = root.join("src/routes.rs");
+    let routes_text = fs::read_to_string(&routes_rs).unwrap_or_default();
+    let ctrl_fence_prefix = format!("// ferrik:controller_routes:{}:", preview_plural);
+    if routes_text.contains(&ctrl_fence_prefix) && !force {
+        bail!(
+            "Resource '/{}' already has standalone controller routes in src/routes.rs (pass --force to replace)",
+            preview_plural
+        );
+    }
+
     // 1. Generate model + migration + schema/manifest model entry
     let generated_model = model::generate(root, raw_name, fields, true, force)?;
     let singular = generated_model.snake_name.clone();
@@ -82,7 +94,16 @@ pub fn generate(
     files_modified.push("src/controllers/mod.rs".to_string());
 
     // 5. Inject routes and AI manifest entries into src/routes.rs
-    let routes_rs = root.join("src/routes.rs");
+    if force {
+        remove_fenced_blocks_by_prefix(
+            &routes_rs,
+            &format!("ferrik:controller_routes:{}:", plural),
+        )?;
+        remove_fenced_blocks_by_prefix(
+            &routes_rs,
+            &format!("ferrik:controller_manifest:{}:", plural),
+        )?;
+    }
     ensure_route_import(
         &routes_rs,
         &["axum::routing::post", "routing::{get, post}"],
@@ -115,10 +136,10 @@ pub fn generate(
         plural = plural,
         singular = singular,
     );
-    inject_before_marker(
+    upsert_fenced_block(
         &routes_rs,
         "// ferrik:manifest",
-        &format!("\"{}_index\"", plural),
+        &format!("ferrik:scaffold_manifest:{}", plural),
         &manifest_snippet,
     )?;
 
@@ -143,10 +164,10 @@ pub fn generate(
         plural = plural,
         ctrl = ctrl_module,
     );
-    inject_before_marker(
+    upsert_fenced_block(
         &routes_rs,
         "// ferrik:routes",
-        &format!("{}::create", ctrl_module),
+        &format!("ferrik:scaffold_routes:{}", plural),
         &routes_snippet,
     )?;
     files_modified.push("src/routes.rs".to_string());
@@ -222,10 +243,10 @@ pub fn generate(
     if !skip_tests {
         let app_crate = detect_crate_name(root)?;
         let test_rel = format!("tests/scaffolds/{}_test.rs", plural);
-        fs::create_dir_all(root.join("tests/scaffolds"))?;
-        fs::write(
-            root.join(&test_rel),
-            render_scaffold_test_rs(&app_crate, &singular, &plural, fields),
+        write_generated_file(
+            &root.join(&test_rel),
+            &render_scaffold_test_rs(&app_crate, &singular, &plural, fields),
+            force,
         )?;
         files_created.push(test_rel);
 
@@ -265,10 +286,10 @@ fn render_views_rs(
             form_fields.push_str(&format!("    pub {}: String,\n", col));
             default_fields.push_str(&format!("            {}: String::new(),\n", col));
             from_model_fields.push_str(&format!(
-                "            {col}: m.{col}.format(\"%Y-%m-%dT%H:%M\").to_string(),\n"
+                "            {col}: m.{col}.with_timezone(&chrono::Utc).format(\"%Y-%m-%dT%H:%M\").to_string(),\n"
             ));
             from_dto_fields.push_str(&format!(
-                "            {col}: d.{col}.format(\"%Y-%m-%dT%H:%M\").to_string(),\n"
+                "            {col}: d.{col}.with_timezone(&chrono::Utc).format(\"%Y-%m-%dT%H:%M\").to_string(),\n"
             ));
         } else {
             form_fields.push_str(&format!("    pub {}: String,\n", col));

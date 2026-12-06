@@ -51,10 +51,10 @@ ferrik new <app_name> [--db sqlite|postgres|mysql] [--json]
 ferrik serve [--port 3000] [--host 127.0.0.1]
 
 # Code generators (alias: `ferrik g`)
-ferrik generate scaffold <ModelName> <field:type...> [--skip-tests] [--json]
-ferrik generate model <ModelName> <field:type...> [--skip-tests] [--json]
-ferrik generate controller <Name> [actions...] [--skip-tests] [--json]
-ferrik generate agent_auth [--skip-tests] [--json]
+ferrik generate scaffold <ModelName> <field:type...> [--skip-tests] [--force] [--json]
+ferrik generate model <ModelName> <field:type...> [--skip-tests] [--force] [--json]
+ferrik generate controller <Name> [actions...] [--skip-tests] [--force] [--json]
+ferrik generate agent_auth [--skip-tests] [--force] [--json]
 
 # Database migrations
 ferrik db migrate [--json]
@@ -67,7 +67,7 @@ ferrik test [--coverage] [--json]
 
 # Native MCP server & Agent API keys
 ferrik mcp serve
-ferrik agent:create-key --name <name> --scopes <scopes> [--json]
+ferrik agent:create-key --name <name> --scopes <scopes> [--expires-in-days <N>] [--json]
 ferrik agent:revoke-key <id> [--json]
 ```
 

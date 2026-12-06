@@ -296,6 +296,95 @@ pub fn ensure_route_import(file_path: &Path, guards: &[&str], import_stmt: &str)
     )
 }
 
+/// Upserts a fenced block (`// <fence_id>` ... `// /<fence_id>`) immediately before `marker`.
+///
+/// If the fenced block already exists in `file_path`, its contents are replaced in place;
+/// otherwise the block is inserted right before `marker`.
+pub fn upsert_fenced_block(
+    file_path: &Path,
+    marker: &str,
+    fence_id: &str,
+    body: &str,
+) -> Result<()> {
+    let start_tag = format!("// {}", fence_id);
+    let end_tag = format!("// /{}", fence_id);
+    let content = fs::read_to_string(file_path)
+        .with_context(|| format!("Failed to read {}", file_path.display()))?;
+
+    if let (Some(s_idx), Some(e_rel)) = (
+        content.find(&start_tag),
+        content
+            .find(&start_tag)
+            .and_then(|s| content[s..].find(&end_tag)),
+    ) {
+        let e_idx = s_idx + e_rel + end_tag.len();
+        let line_start = content[..s_idx].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let indent = &content[line_start..s_idx];
+        let replacement = format!(
+            "{start}\n{indent}{body}\n{indent}{end}",
+            start = start_tag,
+            indent = indent,
+            body = body.trim_end(),
+            end = end_tag,
+        );
+        let mut updated = String::with_capacity(content.len() + replacement.len());
+        updated.push_str(&content[..s_idx]);
+        updated.push_str(&replacement);
+        updated.push_str(&content[e_idx..]);
+        return fs::write(file_path, updated)
+            .with_context(|| format!("Failed to write {}", file_path.display()));
+    }
+
+    let Some(pos) = content.find(marker) else {
+        bail!(
+            "Could not find injection marker '{}' in {}",
+            marker,
+            file_path.display()
+        );
+    };
+    let line_start = content[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let indent = &content[line_start..pos];
+    let fenced = format!(
+        "{start}\n{indent}{body}\n{indent}{end}",
+        start = start_tag,
+        indent = indent,
+        body = body.trim_end(),
+        end = end_tag,
+    );
+    inject_before_marker(file_path, marker, &start_tag, &fenced)
+}
+
+/// Removes all fenced blocks whose opening tag starts with `// <fence_prefix>`.
+pub fn remove_fenced_blocks_by_prefix(file_path: &Path, fence_prefix: &str) -> Result<()> {
+    let start_prefix = format!("// {}", fence_prefix);
+    let mut content = fs::read_to_string(file_path)
+        .with_context(|| format!("Failed to read {}", file_path.display()))?;
+
+    while let Some(s_idx) = content.find(&start_prefix) {
+        let line_end = content[s_idx..]
+            .find('\n')
+            .map(|i| s_idx + i)
+            .unwrap_or(content.len());
+        let fence_id = content[s_idx + 3..line_end].trim();
+        let end_tag = format!("// /{}", fence_id);
+        let Some(e_rel) = content[line_end..].find(&end_tag) else {
+            break;
+        };
+        let mut remove_end = line_end + e_rel + end_tag.len();
+        if content[remove_end..].starts_with('\n') {
+            remove_end += 1;
+        }
+        let remove_start = content[..s_idx]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(s_idx);
+        content.replace_range(remove_start..remove_end, "");
+    }
+
+    fs::write(file_path, content)
+        .with_context(|| format!("Failed to write {}", file_path.display()))
+}
+
 /// Writes a newly generated source file, refusing to overwrite an existing file unless `force` is true.
 pub fn write_generated_file(path: &Path, content: &str, force: bool) -> Result<()> {
     if path.exists() && !force {

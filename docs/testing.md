@@ -57,7 +57,7 @@ async fn example_triple_interface_test() {
     // Scoped AI Agent + MCP tool invocation
     app.as_agent(&["posts:write"])
         .with_api_key("ferrik_ak_...")
-        .call_mcp_tool("posts_create", serde_json::json!({ "title": "From MCP" }))
+        .call_mcp_tool("create_post", serde_json::json!({ "title": "From MCP", "body": "Body" }))
         .await
         .assert_ok();
 }
