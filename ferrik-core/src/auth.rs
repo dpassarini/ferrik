@@ -24,6 +24,12 @@ pub const AGENT_TOKEN_PREFIX: &str = "ferrik_at_";
 /// Default lifetime (in seconds) for OAuth2 access tokens issued by `POST /ai/auth/token`.
 pub const DEFAULT_OAUTH_TOKEN_TTL_SECS: u64 = 3600;
 
+/// Cookie name storing signed human [`UserSession`] state.
+pub const SESSION_COOKIE_NAME: &str = "ferrik_session";
+
+/// Default lifetime (in seconds) for signed human session cookies (7 days).
+pub const DEFAULT_SESSION_TTL_SECS: u64 = 604_800;
+
 /// Authenticated human user session.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserSession {
@@ -286,6 +292,123 @@ pub fn extract_raw_api_key(headers: &axum::http::HeaderMap) -> Option<String> {
     None
 }
 
+/// Signed claims embedded in a `ferrik_session` cookie.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionClaims {
+    pub user_id: String,
+    pub email: Option<String>,
+    pub iat: i64,
+    pub exp: i64,
+}
+
+/// Encodes and signs a [`UserSession`] cookie value (`<payload_hex>.<hmac_hex>`) with domain separation.
+pub fn issue_session_cookie_value(
+    session: &UserSession,
+    secret_key: &str,
+    ttl_secs: u64,
+) -> Result<String, AppError> {
+    if secret_key.is_empty() {
+        return Err(AppError::Config(
+            "Cannot issue session cookie with empty secret_key".to_string(),
+        ));
+    }
+    let now = Utc::now().timestamp();
+    let exp = now.saturating_add(i64::try_from(ttl_secs).unwrap_or(i64::MAX));
+    let claims = SessionClaims {
+        user_id: session.user_id.clone(),
+        email: session.email.clone(),
+        iat: now,
+        exp,
+    };
+    let json_bytes = serde_json::to_vec(&claims)
+        .map_err(|e| AppError::Internal(format!("Failed to serialize session claims: {}", e)))?;
+    let payload_hex = hex::encode(json_bytes);
+    let msg = format!("ferrik-session:{}", payload_hex);
+    let sig = hmac_sha256(secret_key.as_bytes(), msg.as_bytes());
+    Ok(format!("{}.{}", payload_hex, hex::encode(sig)))
+}
+
+/// Verifies a signed `ferrik_session` cookie value and returns the authenticated [`UserSession`].
+pub fn verify_session_cookie_value(
+    cookie_val: &str,
+    secret_key: &str,
+) -> Result<UserSession, AppError> {
+    if secret_key.is_empty() {
+        return Err(AppError::Unauthorized("Invalid session cookie".to_string()));
+    }
+    let Some((payload_hex, sig_hex)) = cookie_val.trim().split_once('.') else {
+        return Err(AppError::Unauthorized(
+            "Malformed session cookie".to_string(),
+        ));
+    };
+    if payload_hex.is_empty() || sig_hex.len() != 64 {
+        return Err(AppError::Unauthorized(
+            "Malformed session cookie".to_string(),
+        ));
+    }
+    let msg = format!("ferrik-session:{}", payload_hex);
+    let expected_sig = hex::encode(hmac_sha256(secret_key.as_bytes(), msg.as_bytes()));
+    if !constant_time_eq(sig_hex.as_bytes(), expected_sig.as_bytes()) {
+        return Err(AppError::Unauthorized(
+            "Invalid session cookie signature".to_string(),
+        ));
+    }
+    let payload_bytes = hex::decode(payload_hex)
+        .map_err(|_| AppError::Unauthorized("Malformed session cookie payload".to_string()))?;
+    let claims: SessionClaims = serde_json::from_slice(&payload_bytes)
+        .map_err(|_| AppError::Unauthorized("Malformed session cookie claims".to_string()))?;
+
+    if Utc::now().timestamp() >= claims.exp {
+        return Err(AppError::Unauthorized(
+            "Session cookie has expired".to_string(),
+        ));
+    }
+
+    Ok(UserSession {
+        user_id: claims.user_id,
+        email: claims.email,
+    })
+}
+
+/// Formats a complete `Set-Cookie` header value for an authenticated [`UserSession`].
+pub fn build_session_set_cookie(
+    session: &UserSession,
+    secret_key: &str,
+    ttl_secs: u64,
+    secure: bool,
+) -> Result<String, AppError> {
+    let val = issue_session_cookie_value(session, secret_key, ttl_secs)?;
+    let mut header_val = format!(
+        "{}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
+        SESSION_COOKIE_NAME, val, ttl_secs
+    );
+    if secure {
+        header_val.push_str("; Secure");
+    }
+    Ok(header_val)
+}
+
+/// Returns a `Set-Cookie` header value that immediately clears `ferrik_session`.
+pub fn clear_session_set_cookie() -> &'static str {
+    "ferrik_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+}
+
+/// Default no-op [`AgentKeyStore`] used before `ferrik generate agent_auth` is scaffolded,
+/// allowing `AuthActor` to work immediately with human sessions while rejecting unknown API keys.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmptyAgentKeyStore;
+
+#[async_trait]
+impl AgentKeyStore for EmptyAgentKeyStore {
+    async fn resolve_by_hash(&self, _key_hash: &str) -> Result<Option<AgentPrincipal>, AppError> {
+        Ok(None)
+    }
+
+    async fn is_agent_active(&self, _agent_id: i32) -> Result<bool, AppError> {
+        Ok(false)
+    }
+}
+
 /// Storage backend trait used by [`AuthActor`] to verify hashed Agent API keys.
 #[async_trait]
 pub trait AgentKeyStore: Send + Sync {
@@ -302,7 +425,7 @@ pub trait AgentKeyStore: Send + Sync {
 pub trait HasAgentKeyStore {
     fn agent_key_store(&self) -> Arc<dyn AgentKeyStore>;
 
-    /// Returns the secret key used to sign and verify ephemeral OAuth2 access tokens.
+    /// Returns the secret key used to sign and verify ephemeral OAuth2 access tokens and human sessions.
     fn auth_secret_key(&self) -> &str {
         ephemeral_dev_secret()
     }
@@ -316,27 +439,35 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let format = Format::negotiate(parts.uri.path(), &parts.headers);
-        let Some(raw_credential) = extract_raw_api_key(&parts.headers) else {
-            return Err(AppError::Unauthorized(
-                "Missing Agent credentials (provide Authorization: Bearer <token> or X-Agent-Key)"
-                    .to_string(),
-            )
-            .with_format(format));
-        };
 
-        let store = state.agent_key_store();
-        let principal =
-            resolve_agent_credential(&raw_credential, store.as_ref(), state.auth_secret_key())
-                .await
-                .map_err(|e| e.with_format(format))?;
+        if let Some(raw_credential) = extract_raw_api_key(&parts.headers) {
+            let store = state.agent_key_store();
+            let principal =
+                resolve_agent_credential(&raw_credential, store.as_ref(), state.auth_secret_key())
+                    .await
+                    .map_err(|e| e.with_format(format))?;
 
-        match principal {
-            Some(agent) => Ok(AuthActor::Agent(agent)),
-            None => Err(AppError::Unauthorized(
-                "Invalid, expired, or revoked Agent credentials".to_string(),
-            )
-            .with_format(format)),
+            return match principal {
+                Some(agent) => Ok(AuthActor::Agent(agent)),
+                None => Err(AppError::Unauthorized(
+                    "Invalid, expired, or revoked Agent credentials".to_string(),
+                )
+                .with_format(format)),
+            };
         }
+
+        if let Some(session_cookie) =
+            crate::security::extract_cookie(&parts.headers, SESSION_COOKIE_NAME)
+        {
+            let session = verify_session_cookie_value(&session_cookie, state.auth_secret_key())
+                .map_err(|e| e.with_format(format))?;
+            return Ok(AuthActor::Human(session));
+        }
+
+        Err(AppError::Unauthorized(
+            "Authentication required (provide session cookie, Authorization: Bearer <token>, or X-Agent-Key)".to_string(),
+        )
+        .with_format(format))
     }
 }
 
@@ -471,6 +602,27 @@ mod tests {
 
         let expired = issue_agent_access_token(&principal, secret, 0).unwrap();
         assert!(verify_agent_access_token(&expired, secret).is_err());
+
+        // Human session cookies: round-trip, domain separation, expiration, and clear header
+        let session = UserSession {
+            user_id: "u_42".into(),
+            email: Some("human@ferrik.dev".into()),
+        };
+        let cookie_val = issue_session_cookie_value(&session, secret, 3600).unwrap();
+        let verified_session = verify_session_cookie_value(&cookie_val, secret).unwrap();
+        assert_eq!(verified_session, session);
+
+        let set_cookie = build_session_set_cookie(&session, secret, 3600, true).unwrap();
+        assert!(set_cookie.contains("ferrik_session="));
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("Secure"));
+        assert!(clear_session_set_cookie().contains("Max-Age=0"));
+
+        // Tampered, expired, or cross-domain tokens must fail session verification
+        assert!(verify_session_cookie_value(&cookie_val, "wrong-secret").is_err());
+        assert!(verify_session_cookie_value(&token, secret).is_err());
+        let expired_session = issue_session_cookie_value(&session, secret, 0).unwrap();
+        assert!(verify_session_cookie_value(&expired_session, secret).is_err());
     }
 
     #[tokio::test]
@@ -532,5 +684,13 @@ mod tests {
             .await
             .assert_ok()
             .assert_contains("writer-bot");
+
+        // Signed human session cookie -> 200 via AuthActor::Human
+        app.as_human("human-1")
+            .with_email("human@ferrik.dev")
+            .get_json("/secret")
+            .await
+            .assert_ok()
+            .assert_contains("human-1");
     }
 }

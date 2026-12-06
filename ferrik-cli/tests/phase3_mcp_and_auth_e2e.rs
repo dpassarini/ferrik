@@ -3,7 +3,7 @@
 
 use ferrik_cli::cli::{
     AgentAuthGenArgs, AgentCreateKeyArgs, AgentRevokeKeyArgs, Cli, Commands, DatabaseDriver,
-    DbArgs, DbCommand, GenerateArgs, GenerateCommand, ModelGenArgs, NewArgs, ProjectPathArgs,
+    DbArgs, DbCommand, GenerateArgs, GenerateCommand, NewArgs, ProjectPathArgs, ScaffoldGenArgs,
     TestArgs,
 };
 use ferrik_cli::commands::mcp::build_mcp_server_from_project;
@@ -33,9 +33,10 @@ fn agent_auth_keys_and_mcp_server_end_to_end() {
     ferrik_cli::execute(Cli {
         json: false,
         command: Commands::Generate(GenerateArgs {
-            kind: GenerateCommand::Scaffold(ModelGenArgs {
+            kind: GenerateCommand::Scaffold(ScaffoldGenArgs {
                 name: "Post".to_string(),
                 fields: vec!["title:string".into(), "body:text".into()],
+                protected: false,
                 skip_tests: false,
                 force: false,
                 project_dir: Some(app_dir.clone()),

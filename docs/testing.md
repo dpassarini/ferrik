@@ -54,6 +54,12 @@ async fn example_triple_interface_test() {
         .assert_ok()
         .assert_has_action("create_post");
 
+    // Authenticated Human Session (signed `ferrik_session` + synchronized CSRF token)
+    app.as_human("user_1")
+        .post_form("/posts", &[("title", "Human Post"), ("body", "With CSRF")])
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+
     // Scoped AI Agent + MCP tool invocation
     app.as_agent(&["posts:write"])
         .with_api_key("ferrik_ak_...")

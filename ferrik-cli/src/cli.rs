@@ -133,7 +133,7 @@ pub enum GenerateCommand {
     Controller(ControllerGenArgs),
 
     /// Generate a full-stack RESTful resource (model, migration, controller, Askama views, routes, tests).
-    Scaffold(ModelGenArgs),
+    Scaffold(ScaffoldGenArgs),
 
     /// Generate scoped AI Agent API key authentication (`agent_keys`, `AuthActor`, `/ai/auth/*`).
     #[command(name = "agent_auth")]
@@ -178,12 +178,42 @@ pub struct ModelGenArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct ScaffoldGenArgs {
+    /// Model name (e.g. `Post` or `BlogPost`).
+    pub name: String,
+
+    /// Field specifications in `name:type` format (e.g. `title:string body:text published:bool`).
+    #[arg(required = true)]
+    pub fields: Vec<String>,
+
+    /// Require `AuthActor` authentication and `<plural>:read` / `<plural>:write` scopes on generated actions.
+    #[arg(long)]
+    pub protected: bool,
+
+    /// Skip generating test files.
+    #[arg(long)]
+    pub skip_tests: bool,
+
+    /// Overwrite existing generated files.
+    #[arg(long)]
+    pub force: bool,
+
+    /// Target Ferrik project directory (defaults to current working directory).
+    #[arg(long)]
+    pub project_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
 pub struct ControllerGenArgs {
     /// Controller name (e.g. `pages` or `admin_dashboard`).
     pub name: String,
 
     /// Controller action names (defaults to `index`).
     pub actions: Vec<String>,
+
+    /// Require `AuthActor` authentication and `<name>:read` scope on generated actions.
+    #[arg(long)]
+    pub protected: bool,
 
     /// Skip generating test files.
     #[arg(long)]

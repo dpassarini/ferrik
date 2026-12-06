@@ -400,6 +400,18 @@ pub struct AppState {
     pub config: AppConfig,
 }
 
+// ferrik:default_auth_store
+impl ferrik::auth::HasAgentKeyStore for AppState {
+    fn agent_key_store(&self) -> std::sync::Arc<dyn ferrik::auth::AgentKeyStore> {
+        std::sync::Arc::new(ferrik::auth::EmptyAgentKeyStore)
+    }
+
+    fn auth_secret_key(&self) -> &str {
+        &self.config.secret_key
+    }
+}
+// /ferrik:default_auth_store
+
 /// Constructs the complete Axum router for this application.
 pub fn build_router(db: DatabaseConnection, config: AppConfig) -> Router {
     let state = AppState { db, config };
@@ -418,6 +430,7 @@ use axum::Router;
 use ferrik::discovery::{discovery_router, AgentManifest};
 use ferrik::error::format_errors_middleware;
 use ferrik::mcp::{mount_mcp, McpServer};
+use ferrik::security::{csrf_middleware, security_headers_middleware, CsrfConfig};
 use tower_http::services::ServeDir;
 
 use crate::controllers::home_controller;
@@ -451,9 +464,14 @@ pub fn register(state: AppState) -> Router {
         router = router.merge(discovery_router(manifest));
     }
 
+    let csrf_config = CsrfConfig::new(state.config.secret_key.clone())
+        .with_secure_cookie(state.config.environment.eq_ignore_ascii_case("production"));
+
     let app_router = router
         .nest_service("/public", ServeDir::new("public"))
         .layer(middleware::from_fn(format_errors_middleware))
+        .layer(middleware::from_fn_with_state(csrf_config, csrf_middleware))
+        .layer(middleware::from_fn(security_headers_middleware))
         .with_state(state);
 
     if mcp_enabled {
@@ -703,7 +721,9 @@ async fn home_renders_html_with_discovery_links() {{
         .assert_contains("Welcome to {app}")
         .assert_contains("rel=\"agent-manifest\"")
         .assert_header_contains("link", "/.well-known/ferrik-agent.json")
-        .assert_header_contains("link", "/ai");
+        .assert_header_contains("link", "/ai")
+        .assert_header_contains("content-security-policy", "script-src 'none'")
+        .assert_header_contains("x-content-type-options", "nosniff");
 }}
 
 #[tokio::test]

@@ -45,7 +45,14 @@ pub fn run(args: GenerateArgs, json_output: bool) -> Result<()> {
         }
         GenerateCommand::Controller(c) => {
             let root = resolve_root(c.project_dir)?;
-            let res = controller::generate(&root, &c.name, &c.actions, c.skip_tests, c.force)?;
+            let res = controller::generate(
+                &root,
+                &c.name,
+                &c.actions,
+                c.protected,
+                c.skip_tests,
+                c.force,
+            )?;
             emit_output(
                 json_output,
                 GenerateOutput {
@@ -60,7 +67,14 @@ pub fn run(args: GenerateArgs, json_output: bool) -> Result<()> {
         GenerateCommand::Scaffold(s) => {
             let root = resolve_root(s.project_dir)?;
             let parsed_fields = parse_fields(&s.fields)?;
-            let res = scaffold::generate(&root, &s.name, &parsed_fields, s.skip_tests, s.force)?;
+            let res = scaffold::generate(
+                &root,
+                &s.name,
+                &parsed_fields,
+                s.protected,
+                s.skip_tests,
+                s.force,
+            )?;
             emit_output(
                 json_output,
                 GenerateOutput {

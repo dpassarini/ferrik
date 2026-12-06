@@ -26,6 +26,7 @@ pub fn generate(
     root: &Path,
     raw_name: &str,
     raw_actions: &[String],
+    protected: bool,
     skip_tests: bool,
     force: bool,
 ) -> Result<GeneratedController> {
@@ -65,7 +66,7 @@ pub fn generate(
     let ctrl_rel = format!("src/controllers/{}.rs", ctrl_module);
     write_generated_file(
         &root.join(&ctrl_rel),
-        &render_controller_rs(&snake_name, &actions),
+        &render_controller_rs(&snake_name, &actions, protected),
         force,
     )?;
     files_created.push(ctrl_rel);
@@ -153,7 +154,7 @@ pub fn generate(
         let test_rel = format!("tests/controllers/{}_test.rs", snake_name);
         write_generated_file(
             &root.join(&test_rel),
-            &render_controller_test_rs(&app_crate, &snake_name, &actions),
+            &render_controller_test_rs(&app_crate, &snake_name, &actions, protected),
             force,
         )?;
         files_created.push(test_rel);
@@ -172,7 +173,7 @@ pub fn generate(
     })
 }
 
-fn render_controller_rs(snake_name: &str, actions: &[String]) -> String {
+fn render_controller_rs(snake_name: &str, actions: &[String], protected: bool) -> String {
     let mut handlers = String::new();
     let title = to_pascal_case(snake_name);
 
@@ -182,8 +183,38 @@ fn render_controller_rs(snake_name: &str, actions: &[String]) -> String {
         } else {
             format!("/{}/{}", snake_name, action)
         };
-        handlers.push_str(&format!(
-            r#"
+        if protected {
+            handlers.push_str(&format!(
+                r#"
+pub async fn {action}(
+    actor: AuthActor,
+    Format(format): Format,
+) -> Result<ActionResponse<ControllerPayload>, FormattedError> {{
+    actor
+        .require_scope("{snake_name}:read")
+        .map_err(|e| e.with_format(format))?;
+    let payload = ControllerPayload {{
+        controller: "{snake_name}",
+        action: "{action}",
+        status: "ok",
+    }};
+    let html = format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title} — {action}</title></head><body><main><h1>{title}::{action}</h1><p>Status: ok</p></main></body></html>"
+    );
+    Ok(ActionResponse::new(format, payload)
+        .with_title("{title} — {action}")
+        .with_canonical_url("{base_path}")
+        .with_html(html))
+}}
+"#,
+                action = action,
+                snake_name = snake_name,
+                title = title,
+                base_path = base_path,
+            ));
+        } else {
+            handlers.push_str(&format!(
+                r#"
 pub async fn {action}(Format(format): Format) -> Result<ActionResponse<ControllerPayload>, AppError> {{
     let payload = ControllerPayload {{
         controller: "{snake_name}",
@@ -199,11 +230,12 @@ pub async fn {action}(Format(format): Format) -> Result<ActionResponse<Controlle
         .with_html(html))
 }}
 "#,
-            action = action,
-            snake_name = snake_name,
-            title = title,
-            base_path = base_path,
-        ));
+                action = action,
+                snake_name = snake_name,
+                title = title,
+                base_path = base_path,
+            ));
+        }
     }
 
     format!(
@@ -223,7 +255,12 @@ pub struct ControllerPayload {{
     )
 }
 
-fn render_controller_test_rs(app_crate: &str, snake_name: &str, actions: &[String]) -> String {
+fn render_controller_test_rs(
+    app_crate: &str,
+    snake_name: &str,
+    actions: &[String],
+    protected: bool,
+) -> String {
     let mut tests = String::new();
     for action in actions {
         let base_path = if action == "index" {
@@ -231,8 +268,40 @@ fn render_controller_test_rs(app_crate: &str, snake_name: &str, actions: &[Strin
         } else {
             format!("/{}/{}", snake_name, action)
         };
-        tests.push_str(&format!(
-            r#"
+        if protected {
+            tests.push_str(&format!(
+                r#"
+#[tokio::test]
+async fn {snake}_{action}_enforces_auth_and_renders_for_human_session() {{
+    let app = TestApp::spawn_with(|db| async move {{
+        {app}::build_router(db, AppConfig::default())
+    }})
+    .await;
+
+    app.get_json("{base_path}.json")
+        .await
+        .assert_status(ferrik::axum::http::StatusCode::UNAUTHORIZED);
+
+    let human = app.as_human("test-user");
+    human
+        .get_html("{base_path}")
+        .await
+        .assert_ok()
+        .assert_contains("{action}");
+
+    let json: Value = human.get_json("{base_path}.json").await.assert_ok().json();
+    assert_eq!(json["controller"], "{snake}");
+    assert_eq!(json["action"], "{action}");
+}}
+"#,
+                app = app_crate,
+                snake = snake_name,
+                action = action,
+                base_path = base_path,
+            ));
+        } else {
+            tests.push_str(&format!(
+                r#"
 #[tokio::test]
 async fn {snake}_{action}_renders_html_json_and_ai() {{
     let app = TestApp::spawn_with(|db| async move {{
@@ -255,11 +324,12 @@ async fn {snake}_{action}_renders_html_json_and_ai() {{
         .assert_contains("canonical_url: {base_path}");
 }}
 "#,
-            app = app_crate,
-            snake = snake_name,
-            action = action,
-            base_path = base_path,
-        ));
+                app = app_crate,
+                snake = snake_name,
+                action = action,
+                base_path = base_path,
+            ));
+        }
     }
 
     format!(

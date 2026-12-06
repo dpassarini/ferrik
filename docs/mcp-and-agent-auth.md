@@ -64,9 +64,9 @@ Agents authenticate using either header with a `ferrik_ak_...` key or an ephemer
 - `Authorization: Bearer <ferrik_ak_... | ferrik_at_...>`
 - `X-Agent-Key: <ferrik_ak_... | ferrik_at_...>`
 
-### Unified `AuthActor` Extractor
+### Unified `AuthActor` Extractor & Human Sessions
 
-Controllers extract the authenticated identity and enforce scopes with a single type:
+`AuthActor` resolves **both** AI agents (`Authorization: Bearer` / `X-Agent-Key`) and human browser sessions (`ferrik_session` HMAC-SHA256 signed `HttpOnly; SameSite=Lax` cookie via `build_session_set_cookie`):
 
 ```rust
 use ferrik::prelude::*;
@@ -84,3 +84,11 @@ pub async fn protected_action(
         .with_canonical_url("/ai/auth/me"))
 }
 ```
+
+Pass `--protected` to `ferrik generate scaffold` or `ferrik generate controller` to automatically enforce `AuthActor` and `<resource>:read` / `<resource>:write` scopes across generated actions.
+
+## Built-in Zero-JS Web Security (`ferrik::security`)
+
+Every generated Ferrik application automatically layers:
+- **Zero-JS Security Headers (`security_headers_middleware`):** Sets `Content-Security-Policy: default-src 'self'; script-src 'none'; object-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'self'; frame-ancestors 'none'` on HTML responses, plus `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: strict-origin-when-cross-origin`.
+- **Defense-in-Depth CSRF Protection (`csrf_middleware`):** Automatically sets `ferrik_csrf` cookies and injects HMAC-signed `<input type="hidden" name="_csrf_token" ...>` fields into HTML `<form method="post">` elements, verifying `Sec-Fetch-Site`, `Origin`, and `_csrf_token` / `X-CSRF-Token` on state-changing browser requests while exempting explicit `Bearer` / `X-Agent-Key` agent calls.

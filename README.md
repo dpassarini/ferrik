@@ -51,9 +51,9 @@ ferrik new <app_name> [--db sqlite|postgres|mysql] [--json]
 ferrik serve [--port 3000] [--host 127.0.0.1]
 
 # Code generators (alias: `ferrik g`)
-ferrik generate scaffold <ModelName> <field:type...> [--skip-tests] [--force] [--json]
+ferrik generate scaffold <ModelName> <field:type...> [--protected] [--skip-tests] [--force] [--json]
 ferrik generate model <ModelName> <field:type...> [--skip-tests] [--force] [--json]
-ferrik generate controller <Name> [actions...] [--skip-tests] [--force] [--json]
+ferrik generate controller <Name> [actions...] [--protected] [--skip-tests] [--force] [--json]
 ferrik generate agent_auth [--skip-tests] [--force] [--json]
 
 # Database migrations

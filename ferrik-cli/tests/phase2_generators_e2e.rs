@@ -3,7 +3,8 @@
 
 use ferrik_cli::cli::{
     Cli, Commands, ControllerGenArgs, DatabaseDriver, DbArgs, DbCommand, GenerateArgs,
-    GenerateCommand, ModelGenArgs, NewArgs, ProjectPathArgs, RollbackArgs, TestArgs,
+    GenerateCommand, ModelGenArgs, NewArgs, ProjectPathArgs, RollbackArgs, ScaffoldGenArgs,
+    TestArgs,
 };
 use ferrik_cli::commands::check::{check_route_consistency, parse_cargo_json_diagnostics};
 use ferrik_cli::commands::inspect::inspect_project;
@@ -31,7 +32,7 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
     ferrik_cli::execute(Cli {
         json: true,
         command: Commands::Generate(GenerateArgs {
-            kind: GenerateCommand::Scaffold(ModelGenArgs {
+            kind: GenerateCommand::Scaffold(ScaffoldGenArgs {
                 name: "Post".to_string(),
                 fields: vec![
                     "title:string".into(),
@@ -40,6 +41,7 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
                     "published:bool".into(),
                     "published_at:datetime".into(),
                 ],
+                protected: false,
                 skip_tests: false,
                 force: false,
                 project_dir: Some(app_dir.clone()),
@@ -100,6 +102,7 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
             kind: GenerateCommand::Controller(ControllerGenArgs {
                 name: "Pages".to_string(),
                 actions: vec!["about".into(), "pricing".into(), "create".into()],
+                protected: false,
                 skip_tests: false,
                 force: false,
                 project_dir: Some(app_dir.clone()),
@@ -108,6 +111,37 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
     })
     .expect("ferrik generate controller Pages failed");
 
+    // 4b. Generate a `--protected` scaffold (Note) and `--protected` controller (Admin)
+    ferrik_cli::execute(Cli {
+        json: true,
+        command: Commands::Generate(GenerateArgs {
+            kind: GenerateCommand::Scaffold(ScaffoldGenArgs {
+                name: "Note".to_string(),
+                fields: vec!["title:string".into(), "body:text".into()],
+                protected: true,
+                skip_tests: false,
+                force: false,
+                project_dir: Some(app_dir.clone()),
+            }),
+        }),
+    })
+    .expect("ferrik generate scaffold Note --protected failed");
+
+    ferrik_cli::execute(Cli {
+        json: true,
+        command: Commands::Generate(GenerateArgs {
+            kind: GenerateCommand::Controller(ControllerGenArgs {
+                name: "Admin".to_string(),
+                actions: vec!["dashboard".into()],
+                protected: true,
+                skip_tests: false,
+                force: false,
+                project_dir: Some(app_dir.clone()),
+            }),
+        }),
+    })
+    .expect("ferrik generate controller Admin --protected failed");
+
     // Conflicting scaffold over existing `posts` or controller over scaffolded `posts` must fail without --force
     assert!(ferrik_cli::execute(Cli {
         json: true,
@@ -115,6 +149,7 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
             kind: GenerateCommand::Controller(ControllerGenArgs {
                 name: "posts".to_string(),
                 actions: vec!["index".into()],
+                protected: false,
                 skip_tests: true,
                 force: false,
                 project_dir: Some(app_dir.clone()),
@@ -125,8 +160,8 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
 
     // 5. Inspect project metadata
     let report = inspect_project(&app_dir).expect("inspect failed");
-    assert_eq!(report.manifest.models.len(), 2);
-    assert_eq!(report.schema.tables.len(), 2);
+    assert_eq!(report.manifest.models.len(), 3);
+    assert_eq!(report.schema.tables.len(), 3);
     assert!(report.manifest.mcp_tools.iter().any(|t| t.name == "create_post"));
     assert!(check_route_consistency(&app_dir).unwrap().is_empty());
 
@@ -175,7 +210,7 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
     .expect("ferrik db rollback failed");
 
     let after_rollback = inspect_project(&app_dir).expect("inspect after rollback failed");
-    assert_eq!(after_rollback.schema.tables.len(), 1);
+    assert_eq!(after_rollback.schema.tables.len(), 2);
 
     ferrik_cli::execute(Cli {
         json: false,

@@ -6,9 +6,9 @@ use std::fs;
 use std::path::Path;
 
 use crate::generators::metadata::{
-    ensure_route_import, inject_before_marker, load_schema, register_mod, save_schema,
-    upsert_manifest_routes_and_tools, write_generated_file, ManifestRoute, SchemaColumn,
-    SchemaTable,
+    ensure_route_import, inject_before_marker, load_schema, register_mod,
+    remove_fenced_blocks_by_prefix, save_schema, upsert_manifest_routes_and_tools,
+    write_generated_file, ManifestRoute, SchemaColumn, SchemaTable,
 };
 use crate::generators::model::detect_crate_name;
 
@@ -69,17 +69,14 @@ pub fn generate(root: &Path, skip_tests: bool, force: bool) -> Result<GeneratedA
         files_modified.push("migration/src/lib.rs".to_string());
     }
 
-    // 3. Auth store implementation: src/auth.rs + register in src/lib.rs
+    // 3. Auth store implementation: src/auth.rs + replace default store in src/lib.rs
     let auth_rel = "src/auth.rs";
     write_generated_file(&root.join(auth_rel), &render_auth_rs(), force)?;
     files_created.push(auth_rel.to_string());
 
-    inject_before_marker(
-        &root.join("src/lib.rs"),
-        "// ferrik:lib_mods",
-        "pub mod auth;",
-        "pub mod auth;",
-    )?;
+    let lib_rs = root.join("src/lib.rs");
+    remove_fenced_blocks_by_prefix(&lib_rs, "ferrik:default_auth_store")?;
+    inject_before_marker(&lib_rs, "// ferrik:lib_mods", "pub mod auth;", "pub mod auth;")?;
     files_modified.push("src/lib.rs".to_string());
 
     // 4. Controller: src/controllers/agent_auth_controller.rs

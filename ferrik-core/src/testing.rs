@@ -151,6 +151,18 @@ impl TestApp {
         }
     }
 
+    /// Returns an authenticated human browser test client carrying a signed `ferrik_session`
+    /// cookie and synchronized `ferrik_csrf` cookie + `_csrf_token`.
+    pub fn as_human<'a>(&'a self, user_id: impl Into<String>) -> HumanTestClient<'a> {
+        HumanTestClient {
+            app: self,
+            user_id: user_id.into(),
+            email: None,
+            secret_key: crate::config::ephemeral_dev_secret().to_string(),
+            include_csrf: true,
+        }
+    }
+
     /// Sends a custom [`axum::http::Request`] directly through the test router.
     pub async fn request(&self, request: Request<Body>) -> TestResponse {
         let response = self
@@ -228,6 +240,19 @@ impl<'a> AgentTestClient<'a> {
             .await
     }
 
+    /// Sends a JSON `GET` request authenticated with this agent's bearer token.
+    pub async fn get_json(&self, path: &str) -> TestResponse {
+        let mut headers = vec![(header::ACCEPT.as_str(), "application/json")];
+        let auth_val;
+        if let Some(key) = &self.api_key {
+            auth_val = format!("Bearer {}", key);
+            headers.push((header::AUTHORIZATION.as_str(), auth_val.as_str()));
+        }
+        self.app
+            .send(Method::GET, path, &headers, Body::empty())
+            .await
+    }
+
     /// Sends a JSON `POST` request authenticated with this agent's bearer token.
     pub async fn post_json<T: Serialize>(&self, path: &str, body: &T) -> TestResponse {
         let payload = serde_json::to_vec(body).expect("Failed to serialize JSON request body");
@@ -242,6 +267,36 @@ impl<'a> AgentTestClient<'a> {
         }
         self.app
             .send(Method::POST, path, &headers, Body::from(payload))
+            .await
+    }
+
+    /// Sends a JSON `PUT` request authenticated with this agent's bearer token.
+    pub async fn put_json<T: Serialize>(&self, path: &str, body: &T) -> TestResponse {
+        let payload = serde_json::to_vec(body).expect("Failed to serialize JSON request body");
+        let mut headers = vec![
+            (header::CONTENT_TYPE.as_str(), "application/json"),
+            (header::ACCEPT.as_str(), "application/json"),
+        ];
+        let auth_val;
+        if let Some(key) = &self.api_key {
+            auth_val = format!("Bearer {}", key);
+            headers.push((header::AUTHORIZATION.as_str(), auth_val.as_str()));
+        }
+        self.app
+            .send(Method::PUT, path, &headers, Body::from(payload))
+            .await
+    }
+
+    /// Sends a `DELETE` request authenticated with this agent's bearer token.
+    pub async fn delete(&self, path: &str) -> TestResponse {
+        let mut headers = vec![(header::ACCEPT.as_str(), "application/json")];
+        let auth_val;
+        if let Some(key) = &self.api_key {
+            auth_val = format!("Bearer {}", key);
+            headers.push((header::AUTHORIZATION.as_str(), auth_val.as_str()));
+        }
+        self.app
+            .send(Method::DELETE, path, &headers, Body::empty())
             .await
     }
 
@@ -268,6 +323,165 @@ impl<'a> AgentTestClient<'a> {
         }
         self.app
             .send(Method::POST, "/mcp", &headers, Body::from(payload))
+            .await
+    }
+}
+
+/// Fluent test client representing an authenticated human browser session (`AuthActor::Human`).
+pub struct HumanTestClient<'a> {
+    app: &'a TestApp,
+    user_id: String,
+    email: Option<String>,
+    secret_key: String,
+    include_csrf: bool,
+}
+
+impl<'a> HumanTestClient<'a> {
+    /// Sets an email address on the signed [`crate::auth::UserSession`].
+    pub fn with_email(mut self, email: impl Into<String>) -> Self {
+        self.email = Some(email.into());
+        self
+    }
+
+    /// Overrides the signing secret key (defaults to [`crate::config::ephemeral_dev_secret`]).
+    pub fn with_secret_key(mut self, secret_key: impl Into<String>) -> Self {
+        self.secret_key = secret_key.into();
+        self
+    }
+
+    /// Omits the CSRF token when sending state-changing requests (useful for testing `403` CSRF rejection).
+    pub fn without_csrf(mut self) -> Self {
+        self.include_csrf = false;
+        self
+    }
+
+    fn session_cookie_pair(&self) -> String {
+        let session = crate::auth::UserSession {
+            user_id: self.user_id.clone(),
+            email: self.email.clone(),
+        };
+        let val = crate::auth::issue_session_cookie_value(
+            &session,
+            &self.secret_key,
+            crate::auth::DEFAULT_SESSION_TTL_SECS,
+        )
+        .expect("Failed to sign test session cookie");
+        format!("{}={}", crate::auth::SESSION_COOKIE_NAME, val)
+    }
+
+    fn cookies_and_csrf(&self) -> (String, Option<String>) {
+        let session_pair = self.session_cookie_pair();
+        if !self.include_csrf {
+            return (session_pair, None);
+        }
+        let nonce = crate::security::generate_csrf_nonce();
+        let token = crate::security::sign_csrf_token(&nonce, &self.secret_key);
+        let cookies = format!(
+            "{}; {}={}",
+            session_pair,
+            crate::security::CSRF_COOKIE_NAME,
+            nonce
+        );
+        (cookies, Some(token))
+    }
+
+    pub async fn get_html(&self, path: &str) -> TestResponse {
+        let cookie = self.session_cookie_pair();
+        self.app
+            .send(
+                Method::GET,
+                path,
+                &[
+                    (header::ACCEPT.as_str(), "text/html"),
+                    (header::COOKIE.as_str(), cookie.as_str()),
+                ],
+                Body::empty(),
+            )
+            .await
+    }
+
+    pub async fn get_json(&self, path: &str) -> TestResponse {
+        let cookie = self.session_cookie_pair();
+        self.app
+            .send(
+                Method::GET,
+                path,
+                &[
+                    (header::ACCEPT.as_str(), "application/json"),
+                    (header::COOKIE.as_str(), cookie.as_str()),
+                ],
+                Body::empty(),
+            )
+            .await
+    }
+
+    pub async fn post_form(&self, path: &str, fields: &[(&str, &str)]) -> TestResponse {
+        let (cookies, csrf_tok) = self.cookies_and_csrf();
+        let mut all_fields: Vec<(&str, &str)> = fields.to_vec();
+        if let Some(ref tok) = csrf_tok {
+            all_fields.push((crate::security::CSRF_FIELD_NAME, tok.as_str()));
+        }
+        let encoded = encode_form(&all_fields);
+        self.app
+            .send(
+                Method::POST,
+                path,
+                &[
+                    (
+                        header::CONTENT_TYPE.as_str(),
+                        "application/x-www-form-urlencoded",
+                    ),
+                    (header::ACCEPT.as_str(), "text/html"),
+                    (header::COOKIE.as_str(), cookies.as_str()),
+                ],
+                Body::from(encoded),
+            )
+            .await
+    }
+
+    pub async fn post_json<T: Serialize>(&self, path: &str, body: &T) -> TestResponse {
+        let payload = serde_json::to_vec(body).expect("Failed to serialize JSON request body");
+        let (cookies, csrf_tok) = self.cookies_and_csrf();
+        let mut headers = vec![
+            (header::CONTENT_TYPE.as_str(), "application/json"),
+            (header::ACCEPT.as_str(), "application/json"),
+            (header::COOKIE.as_str(), cookies.as_str()),
+        ];
+        if let Some(ref tok) = csrf_tok {
+            headers.push((crate::security::CSRF_HEADER_NAME, tok.as_str()));
+        }
+        self.app
+            .send(Method::POST, path, &headers, Body::from(payload))
+            .await
+    }
+
+    pub async fn put_json<T: Serialize>(&self, path: &str, body: &T) -> TestResponse {
+        let payload = serde_json::to_vec(body).expect("Failed to serialize JSON request body");
+        let (cookies, csrf_tok) = self.cookies_and_csrf();
+        let mut headers = vec![
+            (header::CONTENT_TYPE.as_str(), "application/json"),
+            (header::ACCEPT.as_str(), "application/json"),
+            (header::COOKIE.as_str(), cookies.as_str()),
+        ];
+        if let Some(ref tok) = csrf_tok {
+            headers.push((crate::security::CSRF_HEADER_NAME, tok.as_str()));
+        }
+        self.app
+            .send(Method::PUT, path, &headers, Body::from(payload))
+            .await
+    }
+
+    pub async fn delete(&self, path: &str) -> TestResponse {
+        let (cookies, csrf_tok) = self.cookies_and_csrf();
+        let mut headers = vec![
+            (header::ACCEPT.as_str(), "application/json"),
+            (header::COOKIE.as_str(), cookies.as_str()),
+        ];
+        if let Some(ref tok) = csrf_tok {
+            headers.push((crate::security::CSRF_HEADER_NAME, tok.as_str()));
+        }
+        self.app
+            .send(Method::DELETE, path, &headers, Body::empty())
             .await
     }
 }

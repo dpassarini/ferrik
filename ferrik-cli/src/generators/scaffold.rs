@@ -27,6 +27,7 @@ pub fn generate(
     root: &Path,
     raw_name: &str,
     fields: &[FieldSpec],
+    protected: bool,
     skip_tests: bool,
     force: bool,
 ) -> Result<GeneratedScaffold> {
@@ -85,7 +86,14 @@ pub fn generate(
     let ctrl_rel = format!("src/controllers/{}.rs", ctrl_module);
     write_generated_file(
         &root.join(&ctrl_rel),
-        &render_scaffold_controller_rs(&singular, &plural, &model_name, &plural_pascal, fields),
+        &render_scaffold_controller_rs(
+            &singular,
+            &plural,
+            &model_name,
+            &plural_pascal,
+            fields,
+            protected,
+        ),
         force,
     )?;
     files_created.push(ctrl_rel);
@@ -245,7 +253,7 @@ pub fn generate(
         let test_rel = format!("tests/scaffolds/{}_test.rs", plural);
         write_generated_file(
             &root.join(&test_rel),
-            &render_scaffold_test_rs(&app_crate, &singular, &plural, fields),
+            &render_scaffold_test_rs(&app_crate, &singular, &plural, fields, protected),
             force,
         )?;
         files_created.push(test_rel);
@@ -560,7 +568,28 @@ fn render_scaffold_controller_rs(
     model_name: &str,
     plural_pascal: &str,
     _fields: &[FieldSpec],
+    protected: bool,
 ) -> String {
+    let auth_param = if protected {
+        "    actor: AuthActor,\n"
+    } else {
+        ""
+    };
+    let read_guard = if protected {
+        format!(
+            "    actor.require_scope(\"{plural}:read\").map_err(|e| e.with_format(format))?;\n"
+        )
+    } else {
+        String::new()
+    };
+    let write_guard = if protected {
+        format!(
+            "    actor.require_scope(\"{plural}:write\").map_err(|e| e.with_format(format))?;\n"
+        )
+    } else {
+        String::new()
+    };
+
     format!(
         r#"//! Full-stack RESTful controller for `{model_name}` (`/{plural}`).
 
@@ -592,9 +621,9 @@ fn parse_id_param(raw: &str, format: ResponseFormat) -> Result<i32, FormattedErr
 /// `GET /{plural}` (`.html`, `.json`, `.ai`)
 pub async fn index(
     State(state): State<AppState>,
-    Format(format): Format,
+{auth_param}    Format(format): Format,
 ) -> Result<ActionResponse<Vec<Model>>, FormattedError> {{
-    let items = Entity::find()
+{read_guard}    let items = Entity::find()
         .all(&state.db)
         .await
         .map_err(|e| AppError::from(e).with_format(format))?;
@@ -617,9 +646,9 @@ pub async fn index(
 
 /// `GET /{plural}/new` (`.html`, `.ai`)
 pub async fn new_form(
-    Format(format): Format,
+{auth_param}    Format(format): Format,
 ) -> Result<ActionResponse<serde_json::Value>, FormattedError> {{
-    let tmpl = NewTemplate {{
+{read_guard}    let tmpl = NewTemplate {{
         form: FormValues::default(),
         errors: Vec::new(),
     }};
@@ -641,10 +670,10 @@ pub async fn new_form(
 /// `POST /{plural}` (`.html`, `.json`, `.ai`)
 pub async fn create(
     State(state): State<AppState>,
-    Format(format): Format,
+{auth_param}    Format(format): Format,
     ActionInput(input): ActionInput<InputDTO>,
 ) -> Result<ActionResponse<Model>, FormattedError> {{
-    if let Err(validation_errs) = input.validate() {{
+{write_guard}    if let Err(validation_errs) = input.validate() {{
         let errors = validation_errors_to_vec(&validation_errs);
         return Err(AppError::Validation(errors).with_format(format));
     }}
@@ -667,10 +696,10 @@ pub async fn create(
 /// `GET /{plural}/:id` (`.html`, `.json`, `.ai`)
 pub async fn show(
     State(state): State<AppState>,
-    Format(format): Format,
+{auth_param}    Format(format): Format,
     Path(raw_id): Path<String>,
 ) -> Result<ActionResponse<Model>, FormattedError> {{
-    let id = parse_id_param(&raw_id, format)?;
+{read_guard}    let id = parse_id_param(&raw_id, format)?;
     let item = Entity::find_by_id(id)
         .one(&state.db)
         .await
@@ -703,10 +732,10 @@ pub async fn show(
 /// `GET /{plural}/:id/edit` (`.html`, `.ai`)
 pub async fn edit_form(
     State(state): State<AppState>,
-    Format(format): Format,
+{auth_param}    Format(format): Format,
     Path(raw_id): Path<String>,
 ) -> Result<ActionResponse<Model>, FormattedError> {{
-    let id = parse_id_param(&raw_id, format)?;
+{read_guard}    let id = parse_id_param(&raw_id, format)?;
     let item = Entity::find_by_id(id)
         .one(&state.db)
         .await
@@ -736,11 +765,11 @@ pub async fn edit_form(
 /// `PUT /{plural}/:id` (`.html`, `.json`, `.ai`)
 pub async fn update(
     State(state): State<AppState>,
-    Format(format): Format,
+{auth_param}    Format(format): Format,
     Path(raw_id): Path<String>,
     ActionInput(input): ActionInput<InputDTO>,
 ) -> Result<ActionResponse<Model>, FormattedError> {{
-    let id = parse_id_param(&raw_id, format)?;
+{write_guard}    let id = parse_id_param(&raw_id, format)?;
     let existing = Entity::find_by_id(id)
         .one(&state.db)
         .await
@@ -769,10 +798,10 @@ pub async fn update(
 /// `DELETE /{plural}/:id` (`.html`, `.json`, `.ai`)
 pub async fn destroy(
     State(state): State<AppState>,
-    Format(format): Format,
+{auth_param}    Format(format): Format,
     Path(raw_id): Path<String>,
 ) -> Result<ActionResponse<DeleteResult>, FormattedError> {{
-    let id = parse_id_param(&raw_id, format)?;
+{write_guard}    let id = parse_id_param(&raw_id, format)?;
     let existing = Entity::find_by_id(id)
         .one(&state.db)
         .await
@@ -795,6 +824,9 @@ pub async fn destroy(
         plural = plural,
         model_name = model_name,
         plural_pascal = plural_pascal,
+        auth_param = auth_param,
+        read_guard = read_guard,
+        write_guard = write_guard,
     )
 }
 
@@ -803,6 +835,7 @@ fn render_scaffold_test_rs(
     singular: &str,
     plural: &str,
     fields: &[FieldSpec],
+    protected: bool,
 ) -> String {
     let create_json_fields: String = fields
         .iter()
@@ -822,6 +855,96 @@ fn render_scaffold_test_rs(
             )
         })
         .collect();
+
+    if protected {
+        return format!(
+            r#"//! Auto-generated protected CRUD & CSRF integration tests for `/{plural}`.
+
+use ferrik::axum::http::StatusCode;
+use ferrik::config::AppConfig;
+use ferrik::testing::TestApp;
+use migration::{{Migrator, MigratorTrait}};
+use serde_json::Value;
+
+async fn spawn_app() -> TestApp {{
+    TestApp::spawn_with(|db| async move {{
+        Migrator::up(&db, None).await.expect("migrations failed");
+        {app}::build_router(db, AppConfig::default())
+    }})
+    .await
+}}
+
+#[tokio::test]
+async fn {plural}_protected_crud_enforces_auth_and_csrf() {{
+    let app = spawn_app().await;
+
+    // 1. Unauthenticated requests are rejected with 401
+    app.get_json("/{plural}.json")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let payload = serde_json::json!({{
+{create_json_fields}    }});
+    app.post_json("/{plural}.json", &payload)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+
+    // 2. Authenticated human session without CSRF token is rejected with 403
+    app.as_human("dev-user")
+        .without_csrf()
+        .post_form(
+            "/{plural}",
+            &[
+{create_form_fields}            ],
+        )
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+
+    // 3. Authenticated human session with valid session + CSRF performs full CRUD
+    let human = app.as_human("dev-user");
+    human
+        .get_html("/{plural}/new")
+        .await
+        .assert_ok()
+        .assert_contains("name=\"_csrf_token\"");
+
+    let created: Value = human
+        .post_json("/{plural}.json", &payload)
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json();
+    let id = created["id"].as_i64().expect("missing id");
+
+    let updated_payload = serde_json::json!({{
+{update_json_fields}    }});
+    human
+        .put_json(&format!("/{plural}/{{}}.json", id), &updated_payload)
+        .await
+        .assert_ok();
+
+    human
+        .post_form(
+            "/{plural}",
+            &[
+{create_form_fields}            ],
+        )
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+
+    let deleted: Value = human
+        .delete(&format!("/{plural}/{{}}.json", id))
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(deleted["deleted"], true);
+}}
+"#,
+            app = app_crate,
+            plural = plural,
+            create_json_fields = create_json_fields,
+            update_json_fields = update_json_fields,
+            create_form_fields = create_form_fields,
+        );
+    }
 
     let has_string_validation = fields
         .iter()

@@ -11,6 +11,7 @@ pub mod error;
 pub mod extract;
 pub mod mcp;
 pub mod response;
+pub mod security;
 pub mod testing;
 
 /// Framework version string.
@@ -19,11 +20,13 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Re-exports of commonly used crates and Ferrik primitives.
 pub mod prelude {
     pub use crate::auth::{
-        agent_key_prefix, constant_time_eq, generate_agent_key, hash_agent_key, hmac_sha256,
-        issue_agent_access_token, parse_scopes, resolve_agent_credential,
-        verify_agent_access_token, AgentKeyStore, AgentPrincipal, AgentTokenClaims, AuthActor,
-        HasAgentKeyStore, OAuthTokenRequest, OAuthTokenResponse, UserSession, AGENT_KEY_PREFIX,
-        AGENT_TOKEN_PREFIX, DEFAULT_OAUTH_TOKEN_TTL_SECS,
+        agent_key_prefix, build_session_set_cookie, clear_session_set_cookie, constant_time_eq,
+        generate_agent_key, hash_agent_key, hmac_sha256, issue_agent_access_token,
+        issue_session_cookie_value, parse_scopes, resolve_agent_credential,
+        verify_agent_access_token, verify_session_cookie_value, AgentKeyStore, AgentPrincipal,
+        AgentTokenClaims, AuthActor, EmptyAgentKeyStore, HasAgentKeyStore, OAuthTokenRequest,
+        OAuthTokenResponse, SessionClaims, UserSession, AGENT_KEY_PREFIX, AGENT_TOKEN_PREFIX,
+        DEFAULT_OAUTH_TOKEN_TTL_SECS, DEFAULT_SESSION_TTL_SECS, SESSION_COOKIE_NAME,
     };
     pub use crate::config::{
         ephemeral_dev_secret, generate_secret_key, AppConfig, DatabaseConfig,
@@ -39,6 +42,11 @@ pub mod prelude {
     };
     pub use crate::mcp::{mcp_router, mount_mcp, McpServer};
     pub use crate::response::{ActionAffordance, ActionResponse, Format, ResponseFormat};
+    pub use crate::security::{
+        csrf_middleware, extract_cookie, generate_csrf_nonce, inject_csrf_hidden_inputs,
+        security_headers_middleware, sign_csrf_token, verify_csrf_token, CsrfConfig, CsrfToken,
+        CSRF_COOKIE_NAME, CSRF_FIELD_NAME, CSRF_HEADER_NAME, DEFAULT_ZERO_JS_CSP,
+    };
     pub use askama::Template;
     pub use async_trait::async_trait;
     pub use axum::http::StatusCode;
