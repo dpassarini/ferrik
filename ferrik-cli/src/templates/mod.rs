@@ -185,6 +185,9 @@ port = 3000
 ai_discovery = true
 mcp_enabled = true
 mcp_allow_anonymous = false
+max_body_bytes = 1048576
+request_timeout_secs = 30
+rate_limit_per_minute = 120
 "#,
         app = ctx.app_name
     )
@@ -424,13 +427,17 @@ pub fn build_router(db: DatabaseConnection, config: AppConfig) -> Router {
 pub fn src_routes_rs() -> String {
     r#"//! Central route registry for HTML, JSON, `.ai`, and AI discovery endpoints.
 
+use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::get;
 use axum::Router;
 use ferrik::discovery::{discovery_router, AgentManifest};
 use ferrik::error::format_errors_middleware;
 use ferrik::mcp::{mount_mcp, McpServer};
-use ferrik::security::{csrf_middleware, security_headers_middleware, CsrfConfig};
+use ferrik::security::{
+    csrf_middleware, rate_limit_middleware, request_timeout_middleware,
+    security_headers_middleware, CsrfConfig, RateLimiter, TimeoutConfig,
+};
 use tower_http::services::ServeDir;
 
 use crate::controllers::home_controller;
@@ -466,19 +473,33 @@ pub fn register(state: AppState) -> Router {
 
     let csrf_config = CsrfConfig::new(state.config.secret_key.clone())
         .with_secure_cookie(state.config.environment.eq_ignore_ascii_case("production"));
+    let max_body_bytes = state.config.max_body_bytes;
+    let timeout_config = TimeoutConfig::from_secs(state.config.request_timeout_secs);
+    let rate_limiter = RateLimiter::new(state.config.rate_limit_per_minute);
 
     let app_router = router
         .nest_service("/public", ServeDir::new("public"))
         .layer(middleware::from_fn(format_errors_middleware))
         .layer(middleware::from_fn_with_state(csrf_config, csrf_middleware))
-        .layer(middleware::from_fn(security_headers_middleware))
         .with_state(state);
 
-    if mcp_enabled {
+    let full_router = if mcp_enabled {
         mount_mcp(app_router, mcp_server)
     } else {
         app_router
-    }
+    };
+
+    full_router
+        .layer(DefaultBodyLimit::max(max_body_bytes))
+        .layer(middleware::from_fn_with_state(
+            timeout_config,
+            request_timeout_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            rate_limiter,
+            rate_limit_middleware,
+        ))
+        .layer(middleware::from_fn(security_headers_middleware))
 }
 "#
     .to_string()

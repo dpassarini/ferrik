@@ -3,17 +3,21 @@
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
 use rand::RngCore;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use crate::auth::{constant_time_eq, extract_raw_api_key, hmac_sha256, SESSION_COOKIE_NAME};
+use crate::auth::{
+    constant_time_eq, extract_raw_api_key, hash_agent_key, hmac_sha256, SESSION_COOKIE_NAME,
+};
 use crate::config::ephemeral_dev_secret;
 use crate::error::AppError;
-use crate::response::Format;
+use crate::response::{Format, ResponseFormat};
 
 /// Strict default Content-Security-Policy tailored for Ferrik's Zero-JS HTML architecture.
 pub const DEFAULT_ZERO_JS_CSP: &str = "default-src 'self'; script-src 'none'; object-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'self'; frame-ancestors 'none'";
@@ -438,6 +442,219 @@ pub fn inject_csrf_hidden_inputs(html: &str, csrf_token: &str) -> String {
     out
 }
 
+/// Shared configuration for [`request_timeout_middleware`].
+#[derive(Debug, Clone, Copy)]
+pub struct TimeoutConfig {
+    duration: Option<Duration>,
+}
+
+impl TimeoutConfig {
+    /// Creates a [`TimeoutConfig`] with `secs` seconds (`0` disables the timeout).
+    pub fn from_secs(secs: u64) -> Self {
+        Self {
+            duration: if secs == 0 {
+                None
+            } else {
+                Some(Duration::from_secs(secs))
+            },
+        }
+    }
+}
+
+/// Axum middleware that aborts requests exceeding [`TimeoutConfig`] with `408 Request Timeout`.
+pub async fn request_timeout_middleware(
+    State(cfg): State<TimeoutConfig>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Some(limit) = cfg.duration else {
+        return next.run(req).await;
+    };
+    let format = Format::negotiate(req.uri().path(), req.headers());
+    match tokio::time::timeout(limit, next.run(req)).await {
+        Ok(resp) => resp,
+        Err(_) => render_status_error(
+            StatusCode::REQUEST_TIMEOUT,
+            "Request timed out",
+            format,
+            None,
+        ),
+    }
+}
+
+/// Max distinct client keys tracked simultaneously in [`RateLimiter`] before stale eviction.
+const MAX_RATE_LIMIT_BUCKETS: usize = 4096;
+
+#[derive(Debug, Clone)]
+struct TokenBucket {
+    tokens: f64,
+    last_refill: Instant,
+}
+
+/// Lightweight, bounded in-memory token-bucket rate limiter protecting endpoints
+/// (with automatic 6x stricter weighting on `POST /ai/auth/token`).
+#[derive(Debug, Clone)]
+pub struct RateLimiter {
+    requests_per_minute: u32,
+    buckets: Arc<Mutex<HashMap<String, TokenBucket>>>,
+}
+
+impl RateLimiter {
+    /// Creates a new [`RateLimiter`] allowing `requests_per_minute` per client (`0` disables limiting).
+    pub fn new(requests_per_minute: u32) -> Self {
+        Self {
+            requests_per_minute,
+            buckets: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Attempts to consume `cost` tokens for `client_key`. Returns `true` if allowed.
+    pub fn check_and_consume(&self, client_key: &str, cost: f64) -> bool {
+        if self.requests_per_minute == 0 {
+            return true;
+        }
+        let capacity = f64::from(self.requests_per_minute);
+        let effective_cost = cost.min(capacity).max(1.0);
+        let refill_per_sec = capacity / 60.0;
+        let now = Instant::now();
+
+        let Ok(mut map) = self.buckets.lock() else {
+            return true;
+        };
+
+        if map.len() >= MAX_RATE_LIMIT_BUCKETS && !map.contains_key(client_key) {
+            map.retain(|_, b| now.duration_since(b.last_refill) < Duration::from_secs(120));
+            if map.len() >= MAX_RATE_LIMIT_BUCKETS {
+                map.clear();
+            }
+        }
+
+        let bucket = map.entry(client_key.to_string()).or_insert(TokenBucket {
+            tokens: capacity,
+            last_refill: now,
+        });
+
+        let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
+        bucket.tokens = (bucket.tokens + elapsed * refill_per_sec).min(capacity);
+        bucket.last_refill = now;
+
+        if bucket.tokens >= effective_cost {
+            bucket.tokens -= effective_cost;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn extract_rate_limit_key(headers: &HeaderMap) -> String {
+    if let Some(raw_cred) = extract_raw_api_key(headers) {
+        let digest = hash_agent_key(&raw_cred);
+        return format!("key:{}", &digest[..16]);
+    }
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(first_ip) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            return format!("ip:{}", first_ip);
+        }
+    }
+    if let Some(real_ip) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return format!("ip:{}", real_ip);
+    }
+    "ip:local".to_string()
+}
+
+/// Axum middleware enforcing per-client token-bucket rate limits (`429 Too Many Requests`).
+pub async fn rate_limit_middleware(
+    State(limiter): State<RateLimiter>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if limiter.requests_per_minute == 0 {
+        return next.run(req).await;
+    }
+    let path = req.uri().path();
+    // Apply 6x stricter cost to credential-exchange handshakes (`/ai/auth/token`)
+    let cost = if path == "/ai/auth/token" { 6.0 } else { 1.0 };
+    let key = extract_rate_limit_key(req.headers());
+
+    if !limiter.check_and_consume(&key, cost) {
+        let format = Format::negotiate(path, req.headers());
+        return render_status_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Rate limit exceeded; please retry shortly",
+            format,
+            Some(("retry-after", "1")),
+        );
+    }
+
+    next.run(req).await
+}
+
+fn render_status_error(
+    status: StatusCode,
+    message: &str,
+    format: ResponseFormat,
+    extra_header: Option<(&'static str, &'static str)>,
+) -> Response {
+    let mut resp = match format {
+        ResponseFormat::Json => {
+            let body = serde_json::json!({
+                "status": "error",
+                "code": status.as_u16(),
+                "message": message,
+            })
+            .to_string();
+            (
+                status,
+                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+                body,
+            )
+                .into_response()
+        }
+        ResponseFormat::Ai => {
+            let md = format!(
+                "---\nstatus: error\ncode: {}\nmessage: {:?}\n---\n\n# Error {}\n\n{}\n",
+                status.as_u16(),
+                message,
+                status.as_u16(),
+                message
+            );
+            (
+                status,
+                [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+                md,
+            )
+                .into_response()
+        }
+        ResponseFormat::Html => {
+            let html = format!(
+                "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Error {code}</title></head><body><main><h1>Error {code}</h1><p>{msg}</p></main></body></html>",
+                code = status.as_u16(),
+                msg = message
+            );
+            (
+                status,
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                html,
+            )
+                .into_response()
+        }
+    };
+    if let Some((k, v)) = extra_header {
+        resp.headers_mut()
+            .insert(k, HeaderValue::from_static(v));
+    }
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,5 +784,105 @@ mod tests {
             .assert_ok()
             .json();
         assert_eq!(agent_created.title, "Agent");
+    }
+
+    #[tokio::test]
+    async fn enforces_rate_limiting_timeouts_and_body_limits() {
+        use axum::extract::DefaultBodyLimit;
+        use axum::routing::post;
+
+        async fn fast_ok() -> &'static str {
+            "ok"
+        }
+
+        async fn slow_endpoint() -> &'static str {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            "done"
+        }
+
+        async fn echo_bytes(bytes: axum::body::Bytes) -> String {
+            format!("len={}", bytes.len())
+        }
+
+        let limiter = RateLimiter::new(6);
+        let timeout_cfg = TimeoutConfig::from_secs(1);
+
+        let app = TestApp::spawn_with(move |_db| async move {
+            Router::new()
+                .route("/ping", get(fast_ok))
+                .route("/ai/auth/token", post(fast_ok))
+                .route("/slow", get(slow_endpoint))
+                .route("/upload", post(echo_bytes))
+                .layer(DefaultBodyLimit::max(64))
+                .layer(middleware::from_fn_with_state(
+                    timeout_cfg,
+                    request_timeout_middleware,
+                ))
+                .layer(middleware::from_fn_with_state(limiter, rate_limit_middleware))
+        })
+        .await;
+
+        // 1. Body size limit: <= 64 bytes succeeds, > 64 bytes fails with 413 Payload Too Large
+        let small = Request::builder()
+            .method(Method::POST)
+            .uri("/upload")
+            .header("x-forwarded-for", "10.0.0.1")
+            .body(Body::from("hello"))
+            .unwrap();
+        app.request(small).await.assert_ok().assert_contains("len=5");
+
+        let huge = Request::builder()
+            .method(Method::POST)
+            .uri("/upload")
+            .header("x-forwarded-for", "10.0.0.1")
+            .body(Body::from("x".repeat(256)))
+            .unwrap();
+        app.request(huge)
+            .await
+            .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
+
+        // 2. `/ai/auth/token` carries 6x cost, so 1st request exhausts a 6-RPM bucket for IP 10.0.0.2
+        let auth_1 = Request::builder()
+            .method(Method::POST)
+            .uri("/ai/auth/token")
+            .header("x-forwarded-for", "10.0.0.2")
+            .header(header::ACCEPT, "application/json")
+            .body(Body::empty())
+            .unwrap();
+        app.request(auth_1).await.assert_ok();
+
+        let auth_2 = Request::builder()
+            .method(Method::POST)
+            .uri("/ai/auth/token")
+            .header("x-forwarded-for", "10.0.0.2")
+            .header(header::ACCEPT, "application/json")
+            .body(Body::empty())
+            .unwrap();
+        app.request(auth_2)
+            .await
+            .assert_status(StatusCode::TOO_MANY_REQUESTS)
+            .assert_header_contains("retry-after", "1");
+
+        // Different client IP (`x-real-ip`) has an independent rate-limit bucket
+        let other_ip = Request::builder()
+            .method(Method::GET)
+            .uri("/ping")
+            .header("x-real-ip", "10.0.0.3")
+            .body(Body::empty())
+            .unwrap();
+        app.request(other_ip).await.assert_ok();
+
+        // 3. Slow handler exceeding 1s timeout returns 408 Request Timeout (in AI format when requested)
+        let slow_req = Request::builder()
+            .method(Method::GET)
+            .uri("/slow")
+            .header("x-real-ip", "10.0.0.4")
+            .header(header::ACCEPT, "text/markdown")
+            .body(Body::empty())
+            .unwrap();
+        app.request(slow_req)
+            .await
+            .assert_status(StatusCode::REQUEST_TIMEOUT)
+            .assert_contains("code: 408");
     }
 }

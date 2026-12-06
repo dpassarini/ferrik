@@ -49,6 +49,15 @@ pub struct AppConfig {
     /// Secret key used to sign ephemeral OAuth2 access tokens (`FERRIK_SECRET_KEY`).
     #[serde(default = "default_secret_key", skip_serializing)]
     pub secret_key: String,
+    /// Maximum allowed HTTP request body size in bytes (defaults to 1 MiB).
+    #[serde(default = "default_max_body_bytes")]
+    pub max_body_bytes: usize,
+    /// Per-request timeout in seconds (defaults to 30s; `0` disables timeout).
+    #[serde(default = "default_request_timeout_secs")]
+    pub request_timeout_secs: u64,
+    /// Per-client request rate limit per minute (defaults to `120`; `0` disables rate limiting).
+    #[serde(default = "default_rate_limit_per_minute")]
+    pub rate_limit_per_minute: u32,
 }
 
 fn default_env() -> String {
@@ -67,6 +76,18 @@ fn default_true() -> bool {
     true
 }
 
+fn default_max_body_bytes() -> usize {
+    1_048_576
+}
+
+fn default_request_timeout_secs() -> u64 {
+    30
+}
+
+fn default_rate_limit_per_minute() -> u32 {
+    120
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -79,6 +100,9 @@ impl Default for AppConfig {
             mcp_allow_anonymous: false,
             mcp_allowed_origins: Vec::new(),
             secret_key: default_secret_key(),
+            max_body_bytes: default_max_body_bytes(),
+            request_timeout_secs: default_request_timeout_secs(),
+            rate_limit_per_minute: default_rate_limit_per_minute(),
         }
     }
 }
@@ -134,6 +158,21 @@ impl AppConfig {
                 "true" | "1" | "yes" => cfg.mcp_allow_anonymous = true,
                 "false" | "0" | "no" => cfg.mcp_allow_anonymous = false,
                 _ => {}
+            }
+        }
+        if let Ok(max_bytes) = std::env::var("FERRIK_MAX_BODY_BYTES") {
+            if let Ok(parsed) = max_bytes.trim().parse::<usize>() {
+                cfg.max_body_bytes = parsed;
+            }
+        }
+        if let Ok(timeout_secs) = std::env::var("FERRIK_REQUEST_TIMEOUT_SECS") {
+            if let Ok(parsed) = timeout_secs.trim().parse::<u64>() {
+                cfg.request_timeout_secs = parsed;
+            }
+        }
+        if let Ok(rpm) = std::env::var("FERRIK_RATE_LIMIT_PER_MINUTE") {
+            if let Ok(parsed) = rpm.trim().parse::<u32>() {
+                cfg.rate_limit_per_minute = parsed;
             }
         }
 

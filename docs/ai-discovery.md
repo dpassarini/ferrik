@@ -64,6 +64,6 @@ Agents can request AI-Native Markdown via:
 
 Every `.ai` response renders three deterministic sections:
 
-1. **YAML Frontmatter:** Canonical URL, page title, status, optional pagination/flash metadata.
-2. **Structured Data:** Compact Markdown tables or lists representing the typed response payload `T` (typically 80–95% fewer tokens than HTML).
+1. **YAML Frontmatter:** Canonical URL, page title, status, `data_trust: untrusted`, and optional pagination/flash metadata.
+2. **Structured Data (`<!-- ferrik:data:start trust="untrusted" -->` ... `<!-- ferrik:data:end -->`):** Compact Markdown tables or lists representing the typed response payload `T` (typically 80–95% fewer tokens than HTML). All user/database scalar values are sanitized (newlines, control characters, pipes `|`, backticks `` ` ``, angle brackets `<`/`>`, and leading `#`/`---` markers are escaped) so untrusted database records cannot break out of tables, close the data boundary comment, or forge system action instructions (*Indirect Prompt Injection* defense).
 3. **Available Actions (Affordances):** Explicit next actions (`create_post`, `update_post`, `delete_post`) with HTTP method, path, and `schemars`-generated JSON Schema for inputs.

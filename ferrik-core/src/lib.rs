@@ -44,7 +44,8 @@ pub mod prelude {
     pub use crate::response::{ActionAffordance, ActionResponse, Format, ResponseFormat};
     pub use crate::security::{
         csrf_middleware, extract_cookie, generate_csrf_nonce, inject_csrf_hidden_inputs,
-        security_headers_middleware, sign_csrf_token, verify_csrf_token, CsrfConfig, CsrfToken,
+        rate_limit_middleware, request_timeout_middleware, security_headers_middleware,
+        sign_csrf_token, verify_csrf_token, CsrfConfig, CsrfToken, RateLimiter, TimeoutConfig,
         CSRF_COOKIE_NAME, CSRF_FIELD_NAME, CSRF_HEADER_NAME, DEFAULT_ZERO_JS_CSP,
     };
     pub use askama::Template;

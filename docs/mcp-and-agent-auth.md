@@ -92,3 +92,7 @@ Pass `--protected` to `ferrik generate scaffold` or `ferrik generate controller`
 Every generated Ferrik application automatically layers:
 - **Zero-JS Security Headers (`security_headers_middleware`):** Sets `Content-Security-Policy: default-src 'self'; script-src 'none'; object-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'self'; frame-ancestors 'none'` on HTML responses, plus `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: strict-origin-when-cross-origin`.
 - **Defense-in-Depth CSRF Protection (`csrf_middleware`):** Automatically sets `ferrik_csrf` cookies and injects HMAC-signed `<input type="hidden" name="_csrf_token" ...>` fields into HTML `<form method="post">` elements, verifying `Sec-Fetch-Site`, `Origin`, and `_csrf_token` / `X-CSRF-Token` on state-changing browser requests while exempting explicit `Bearer` / `X-Agent-Key` agent calls.
+- **Payload Limits, Timeouts & Rate Limiting:** Configurable in `config/app.toml` (and environment overrides):
+  - `max_body_bytes = 1048576` (`FERRIK_MAX_BODY_BYTES`, default 1 MiB; returns `413 Payload Too Large`)
+  - `request_timeout_secs = 30` (`FERRIK_REQUEST_TIMEOUT_SECS`, default 30s; returns `408 Request Timeout`)
+  - `rate_limit_per_minute = 120` (`FERRIK_RATE_LIMIT_PER_MINUTE`, bounded in-memory token bucket per API key or IP; returns `429 Too Many Requests` with `Retry-After: 1`, applying a 6x stricter weight on `POST /ai/auth/token`)
