@@ -225,24 +225,28 @@ pub fn generate(
             formats: vec!["html".into(), "json".into(), "ai".into()],
         },
     ];
+    let input_schema = fields_to_json_schema(fields);
     let mcp_tools = vec![
         ManifestMcpTool {
             name: format!("create_{}", singular),
             method: "POST".into(),
             path: format!("/{}", plural),
             description: format!("Create a new {}", singular),
+            input_schema: Some(input_schema.clone()),
         },
         ManifestMcpTool {
             name: format!("update_{}", singular),
             method: "PUT".into(),
             path: format!("/{}/{{id}}", plural),
             description: format!("Update an existing {}", singular),
+            input_schema: Some(input_schema),
         },
         ManifestMcpTool {
             name: format!("delete_{}", singular),
             method: "DELETE".into(),
             path: format!("/{}/{{id}}", plural),
             description: format!("Delete a {}", singular),
+            input_schema: None,
         },
     ];
     upsert_manifest_routes_and_tools(root, manifest_routes, mcp_tools)?;
@@ -830,6 +834,42 @@ pub async fn destroy(
     )
 }
 
+fn fields_to_json_schema(fields: &[FieldSpec]) -> serde_json::Value {
+    let mut properties = serde_json::Map::new();
+    let mut required = Vec::new();
+    for f in fields {
+        let prop = match f.field_type {
+            FieldType::String | FieldType::Text => {
+                serde_json::json!({ "type": "string", "minLength": 1 })
+            }
+            FieldType::Int | FieldType::References => {
+                serde_json::json!({ "type": "integer", "format": "int32" })
+            }
+            FieldType::BigInt => {
+                serde_json::json!({ "type": "integer", "format": "int64" })
+            }
+            FieldType::Decimal => {
+                serde_json::json!({ "type": "string" })
+            }
+            FieldType::Bool => {
+                serde_json::json!({ "type": "boolean", "default": false })
+            }
+            FieldType::DateTime => {
+                serde_json::json!({ "type": "string", "format": "date-time" })
+            }
+        };
+        properties.insert(f.column_name.clone(), prop);
+        if !matches!(f.field_type, FieldType::Bool) {
+            required.push(serde_json::Value::String(f.column_name.clone()));
+        }
+    }
+    serde_json::json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+    })
+}
+
 fn render_scaffold_test_rs(
     app_crate: &str,
     singular: &str,
@@ -837,6 +877,18 @@ fn render_scaffold_test_rs(
     fields: &[FieldSpec],
     protected: bool,
 ) -> String {
+    let has_references = fields.iter().any(|f| f.references_table.is_some());
+    let fk_import = if has_references {
+        "use sea_orm::ConnectionTrait;\n"
+    } else {
+        ""
+    };
+    let fk_setup = if has_references {
+        "\n        // Disable FK checks in this isolated test so `references` fields work without seeding parent tables.\n        db.execute_unprepared(\"PRAGMA foreign_keys = OFF\")\n            .await\n            .expect(\"failed to disable foreign keys\");"
+    } else {
+        ""
+    };
+
     let create_json_fields: String = fields
         .iter()
         .map(|f| format!("        \"{}\": {},\n", f.column_name, f.sample_json_value(false)))
@@ -864,11 +916,11 @@ use ferrik::axum::http::StatusCode;
 use ferrik::config::AppConfig;
 use ferrik::testing::TestApp;
 use migration::{{Migrator, MigratorTrait}};
-use serde_json::Value;
+{fk_import}use serde_json::Value;
 
 async fn spawn_app() -> TestApp {{
     TestApp::spawn_with(|db| async move {{
-        Migrator::up(&db, None).await.expect("migrations failed");
+        Migrator::up(&db, None).await.expect("migrations failed");{fk_setup}
         {app}::build_router(db, AppConfig::default())
     }})
     .await
@@ -940,6 +992,8 @@ async fn {plural}_protected_crud_enforces_auth_and_csrf() {{
 "#,
             app = app_crate,
             plural = plural,
+            fk_import = fk_import,
+            fk_setup = fk_setup,
             create_json_fields = create_json_fields,
             update_json_fields = update_json_fields,
             create_form_fields = create_form_fields,
@@ -989,11 +1043,11 @@ use ferrik::axum::http::StatusCode;
 use ferrik::config::AppConfig;
 use ferrik::testing::TestApp;
 use migration::{{Migrator, MigratorTrait}};
-use serde_json::Value;
+{fk_import}use serde_json::Value;
 
 async fn spawn_app() -> TestApp {{
     TestApp::spawn_with(|db| async move {{
-        Migrator::up(&db, None).await.expect("migrations failed");
+        Migrator::up(&db, None).await.expect("migrations failed");{fk_setup}
         {app}::build_router(db, AppConfig::default())
     }})
     .await
@@ -1079,6 +1133,8 @@ async fn {plural}_full_crud_across_json_html_and_ai() {{
         app = app_crate,
         singular = singular,
         plural = plural,
+        fk_import = fk_import,
+        fk_setup = fk_setup,
         create_json_fields = create_json_fields,
         update_json_fields = update_json_fields,
         create_form_fields = create_form_fields,

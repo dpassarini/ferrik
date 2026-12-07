@@ -412,18 +412,30 @@ fn {snake}_input_dto_rejects_blank_required_strings() {{
         String::new()
     };
 
+    let has_references = fields.iter().any(|f| f.references_table.is_some());
+    let sea_orm_imports = if has_references {
+        "ActiveModelTrait, ConnectionTrait, EntityTrait"
+    } else {
+        "ActiveModelTrait, EntityTrait"
+    };
+    let fk_setup = if has_references {
+        "\n    // Disable FK checks in this isolated test so `references` fields work without seeding parent tables.\n    conn.execute_unprepared(\"PRAGMA foreign_keys = OFF\")\n        .await\n        .expect(\"failed to disable foreign keys\");\n"
+    } else {
+        ""
+    };
+
     format!(
         r#"//! Auto-generated model tests for `{model_name}`.
 
 use ferrik::db;
 use migration::{{Migrator, MigratorTrait}};
-use sea_orm::{{ActiveModelTrait, EntityTrait}};
+use sea_orm::{{{sea_orm_imports}}};
 use validator::Validate;
 
 #[tokio::test]
 async fn {snake}_persists_and_loads_from_database() {{
     let conn = db::connect_in_memory().await.expect("in-memory sqlite failed");
-    Migrator::up(&conn, None).await.expect("migrations failed");
+    Migrator::up(&conn, None).await.expect("migrations failed");{fk_setup}
 
     let dto = {app}::models::{snake}::InputDTO {{
 {sample_fields}    }};
@@ -446,6 +458,8 @@ async fn {snake}_persists_and_loads_from_database() {{
         app = app_crate,
         snake = snake_name,
         model_name = model_name,
+        sea_orm_imports = sea_orm_imports,
+        fk_setup = fk_setup,
         sample_fields = sample_fields,
         validation_test = validation_test,
     )

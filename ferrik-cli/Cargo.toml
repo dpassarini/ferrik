@@ -26,4 +26,5 @@ tokio.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+sea-orm = { workspace = true, features = ["mock"] }
 tempfile.workspace = true

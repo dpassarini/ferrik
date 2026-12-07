@@ -28,6 +28,8 @@ pub struct ManifestMcpTool {
     pub method: String,
     pub path: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

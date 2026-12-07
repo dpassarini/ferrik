@@ -47,12 +47,16 @@ pub fn build_mcp_server_from_project(root: &Path) -> Result<McpServer> {
     }
 
     for tool in &file_manifest.mcp_tools {
-        manifest.actions.push(ActionAffordance::new(
+        let mut affordance = ActionAffordance::new(
             &tool.name,
             &tool.method,
             &tool.path,
             &tool.description,
-        ));
+        );
+        if let Some(schema) = &tool.input_schema {
+            affordance.input_schema = Some(schema.clone());
+        }
+        manifest.actions.push(affordance);
     }
 
     Ok(McpServer::from_manifest(&manifest))
