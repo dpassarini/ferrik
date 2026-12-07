@@ -63,7 +63,7 @@ schemars = {{ version = "1.2", features = ["chrono04", "rust_decimal1"] }}
 sea-orm = {{ version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "macros", "with-chrono", "with-rust_decimal", "{sqlx_feat}"] }}
 sea-orm-migration = {{ version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "{sqlx_feat}"] }}
 serde = {{ version = "1.0", features = ["derive"] }}
-serde_json = "1.0"
+serde_json = "1.0.157"
 tokio = {{ version = "1.40", features = ["full"] }}
 tower-http = {{ version = "0.7", features = ["fs", "trace"] }}
 tracing = "0.1"
