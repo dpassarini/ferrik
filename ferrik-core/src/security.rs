@@ -34,6 +34,9 @@ pub const CSRF_HEADER_NAME: &str = "x-csrf-token";
 /// Max form body buffered during CSRF inspection (2 MiB).
 const MAX_CSRF_FORM_BYTES: usize = 2 * 1024 * 1024;
 
+/// Max multipart form body buffered during CSRF inspection (20 MiB).
+const MAX_CSRF_MULTIPART_BYTES: usize = 20 * 1024 * 1024;
+
 /// Request extension holding the current request's HMAC-signed CSRF token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CsrfToken(pub String);
@@ -235,14 +238,15 @@ pub async fn csrf_middleware(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let is_urlencoded = req
+    let content_type_raw = req
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| {
-            ct.to_ascii_lowercase()
-                .contains("application/x-www-form-urlencoded")
-        });
+        .map(str::to_string)
+        .unwrap_or_default();
+    let content_type_lower = content_type_raw.to_ascii_lowercase();
+    let is_urlencoded = content_type_lower.contains("application/x-www-form-urlencoded");
+    let is_multipart = content_type_lower.starts_with("multipart/form-data");
 
     let mut form_token: Option<String> = None;
     if header_token.is_none() && is_urlencoded {
@@ -256,6 +260,22 @@ pub async fn csrf_middleware(
         };
         let bytes = collected.to_bytes();
         form_token = extract_urlencoded_field(&bytes, CSRF_FIELD_NAME);
+        req = Request::from_parts(parts, Body::from(bytes));
+    } else if header_token.is_none() && is_multipart {
+        let (parts, body) = req.into_parts();
+        let Ok(collected) = http_body_util::Limited::new(body, MAX_CSRF_MULTIPART_BYTES)
+            .collect()
+            .await
+        else {
+            return AppError::BadRequest(
+                "Multipart upload exceeds maximum allowed CSRF buffer size".to_string(),
+            )
+            .into_format_response(format);
+        };
+        let bytes = collected.to_bytes();
+        if let Some(boundary) = extract_multipart_boundary(&content_type_raw) {
+            form_token = extract_multipart_field(&bytes, &boundary, CSRF_FIELD_NAME);
+        }
         req = Request::from_parts(parts, Body::from(bytes));
     }
 
@@ -391,6 +411,87 @@ fn percent_decode_plus(input: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).to_string()
+}
+
+fn extract_multipart_boundary(content_type: &str) -> Option<String> {
+    for param in content_type.split(';').skip(1) {
+        let trimmed = param.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("boundary") {
+                let b = v.trim().trim_matches('"');
+                if !b.is_empty() {
+                    return Some(b.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn extract_multipart_field(body: &[u8], boundary: &str, field_name: &str) -> Option<String> {
+    let delimiter = format!("--{}", boundary).into_bytes();
+    let target_name = format!("name=\"{}\"", field_name);
+    let mut pos = 0;
+
+    while let Some(rel) = find_subslice(&body[pos..], &delimiter) {
+        let after_delim = pos + rel + delimiter.len();
+        if body.get(after_delim..after_delim + 2) == Some(b"--") {
+            break;
+        }
+        // Skip optional CRLF or LF after boundary
+        let part_start = if body.get(after_delim..after_delim + 2) == Some(b"\r\n") {
+            after_delim + 2
+        } else if body.get(after_delim) == Some(&b'\n') {
+            after_delim + 1
+        } else {
+            after_delim
+        };
+
+        let next_delim_rel = find_subslice(&body[part_start..], &delimiter)?;
+        let part_end = part_start + next_delim_rel;
+        let part = &body[part_start..part_end];
+
+        // Split headers and body on \r\n\r\n or \n\n
+        let (headers_bytes, value_bytes) = if let Some(sep) = find_subslice(part, b"\r\n\r\n") {
+            (&part[..sep], &part[sep + 4..])
+        } else if let Some(sep) = find_subslice(part, b"\n\n") {
+            (&part[..sep], &part[sep + 2..])
+        } else {
+            pos = part_end;
+            continue;
+        };
+
+        let headers_str = String::from_utf8_lossy(headers_bytes);
+        let is_matching_field = headers_str
+            .lines()
+            .any(|line| {
+                line.to_ascii_lowercase().starts_with("content-disposition:")
+                    && line.contains(&target_name)
+                    && !line.to_ascii_lowercase().contains("filename=")
+            });
+
+        if is_matching_field {
+            let trimmed_bytes = value_bytes
+                .strip_suffix(b"\r\n")
+                .or_else(|| value_bytes.strip_suffix(b"\n"))
+                .unwrap_or(value_bytes);
+            let value = String::from_utf8_lossy(trimmed_bytes).trim().to_string();
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+
+        pos = part_end;
+    }
+
+    None
 }
 
 /// Injects `<input type="hidden" name="_csrf_token" value="...">` immediately inside

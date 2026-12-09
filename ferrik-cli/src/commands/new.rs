@@ -82,6 +82,7 @@ pub fn run(args: NewArgs, json_output: bool) -> Result<()> {
         (".ferrik/schema.json", templates::ferrik_schema_json(&ctx)),
         ("config/app.toml", templates::app_toml(&ctx)),
         ("config/database.toml", templates::database_toml(&ctx)),
+        ("config/storage.toml", templates::storage_toml()),
         ("migration/Cargo.toml", templates::migration_cargo_toml(&ctx)),
         ("migration/src/lib.rs", templates::migration_lib_rs()),
         ("migration/src/main.rs", templates::migration_main_rs()),

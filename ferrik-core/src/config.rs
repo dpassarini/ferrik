@@ -2,6 +2,7 @@
 
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -262,6 +263,236 @@ impl DatabaseConfig {
             if !url.is_empty() {
                 cfg.url = url;
             }
+        }
+
+        Ok(cfg)
+    }
+}
+
+/// Default maximum upload size per file (10 MiB).
+pub const DEFAULT_MAX_FILE_SIZE_BYTES: usize = 10 * 1024 * 1024;
+
+/// Top-level storage settings loaded from `config/storage.toml` and environment overrides.
+///
+/// Inspired by Rails ActiveStorage's `config/storage.yml`, supporting multiple named services
+/// (e.g. `local`, `s3`, `minio`, `r2`) with one active `default_service`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StorageConfig {
+    /// Name of the default service key in `services` (defaults to `"local"`).
+    #[serde(default = "default_storage_service_name")]
+    pub default_service: String,
+    /// Maximum allowed file size in bytes for uploads (defaults to 10 MiB).
+    #[serde(default = "default_max_file_size_bytes")]
+    pub max_file_size_bytes: usize,
+    /// Named storage adapter configurations.
+    #[serde(default = "default_storage_services")]
+    pub services: BTreeMap<String, StorageAdapterConfig>,
+}
+
+/// Configuration for a single named storage adapter.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "adapter", rename_all = "snake_case")]
+pub enum StorageAdapterConfig {
+    /// Local filesystem adapter (Rails `Disk` service equivalent).
+    Local(LocalStorageConfig),
+    /// Amazon S3 and S3-compatible object storage (MinIO, Cloudflare R2, Spaces).
+    S3(S3StorageConfig),
+}
+
+/// Configuration for [`crate::storage::LocalStorageAdapter`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalStorageConfig {
+    /// Directory where blobs are stored (defaults to `"storage/blobs"`).
+    #[serde(default = "default_local_storage_root")]
+    pub root: String,
+    /// Optional base URL prefix for signed local download/upload URLs (e.g. `"https://example.com"`).
+    /// When empty, relative URLs (`/storage/disk/<token>`) are generated.
+    #[serde(default)]
+    pub public_base_url: Option<String>,
+}
+
+impl Default for LocalStorageConfig {
+    fn default() -> Self {
+        Self {
+            root: default_local_storage_root(),
+            public_base_url: None,
+        }
+    }
+}
+
+/// Configuration for [`crate::storage::S3StorageAdapter`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct S3StorageConfig {
+    /// Target S3 bucket name.
+    pub bucket: String,
+    /// AWS region (defaults to `"us-east-1"`).
+    #[serde(default = "default_s3_region")]
+    pub region: String,
+    /// Custom S3 endpoint URL for MinIO, Cloudflare R2, DigitalOcean Spaces, or LocalStack.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// Use path-style URLs (`endpoint/bucket/key`) instead of virtual-hosted style.
+    /// Automatically enabled when a custom `endpoint` is set unless explicitly `false`.
+    #[serde(default)]
+    pub force_path_style: bool,
+    /// Access key ID (overridden by `FERRIK_S3_ACCESS_KEY_ID` or `AWS_ACCESS_KEY_ID`).
+    #[serde(default, skip_serializing)]
+    pub access_key_id: String,
+    /// Secret access key (overridden by `FERRIK_S3_SECRET_ACCESS_KEY` or `AWS_SECRET_ACCESS_KEY`).
+    #[serde(default, skip_serializing)]
+    pub secret_access_key: String,
+    /// Optional temporary session token (overridden by `FERRIK_S3_SESSION_TOKEN` or `AWS_SESSION_TOKEN`).
+    #[serde(default, skip_serializing)]
+    pub session_token: Option<String>,
+    /// Optional key prefix applied to all objects stored by this adapter.
+    #[serde(default)]
+    pub prefix: Option<String>,
+}
+
+fn default_storage_service_name() -> String {
+    "local".to_string()
+}
+
+fn default_max_file_size_bytes() -> usize {
+    DEFAULT_MAX_FILE_SIZE_BYTES
+}
+
+fn default_local_storage_root() -> String {
+    "storage/blobs".to_string()
+}
+
+fn default_s3_region() -> String {
+    "us-east-1".to_string()
+}
+
+fn default_storage_services() -> BTreeMap<String, StorageAdapterConfig> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "local".to_string(),
+        StorageAdapterConfig::Local(LocalStorageConfig::default()),
+    );
+    map
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            default_service: default_storage_service_name(),
+            max_file_size_bytes: default_max_file_size_bytes(),
+            services: default_storage_services(),
+        }
+    }
+}
+
+impl StorageConfig {
+    /// Loads storage configuration from `config/storage.toml` (if present) and applies
+    /// environment variable overrides.
+    pub fn load() -> Result<Self, AppError> {
+        let _ = dotenvy::dotenv();
+        Self::load_from_path(Path::new("config/storage.toml"))
+    }
+
+    /// Loads storage configuration from a specific TOML path and applies env overrides.
+    pub fn load_from_path(path: &Path) -> Result<Self, AppError> {
+        let mut cfg = if path.exists() {
+            let content = std::fs::read_to_string(path).map_err(|e| {
+                AppError::Config(format!("Failed to read {}: {}", path.display(), e))
+            })?;
+            toml::from_str::<StorageConfig>(&content)
+                .map_err(|e| AppError::Config(format!("Invalid {}: {}", path.display(), e)))?
+        } else {
+            StorageConfig::default()
+        };
+
+        if cfg.services.is_empty() {
+            cfg.services = default_storage_services();
+        }
+
+        if let Ok(service) = std::env::var("FERRIK_STORAGE_SERVICE") {
+            let trimmed = service.trim();
+            if !trimmed.is_empty() {
+                cfg.default_service = trimmed.to_string();
+            }
+        }
+        if let Ok(max_bytes) = std::env::var("FERRIK_STORAGE_MAX_FILE_BYTES") {
+            if let Ok(parsed) = max_bytes.trim().parse::<usize>() {
+                cfg.max_file_size_bytes = parsed;
+            }
+        }
+
+        let env_local_root = std::env::var("FERRIK_STORAGE_ROOT")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let env_s3_access = std::env::var("FERRIK_S3_ACCESS_KEY_ID")
+            .or_else(|_| std::env::var("AWS_ACCESS_KEY_ID"))
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let env_s3_secret = std::env::var("FERRIK_S3_SECRET_ACCESS_KEY")
+            .or_else(|_| std::env::var("AWS_SECRET_ACCESS_KEY"))
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let env_s3_token = std::env::var("FERRIK_S3_SESSION_TOKEN")
+            .or_else(|_| std::env::var("AWS_SESSION_TOKEN"))
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let env_s3_region = std::env::var("FERRIK_S3_REGION")
+            .or_else(|_| std::env::var("AWS_REGION"))
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let env_s3_bucket = std::env::var("FERRIK_S3_BUCKET")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let env_s3_endpoint = std::env::var("FERRIK_S3_ENDPOINT")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+
+        for adapter in cfg.services.values_mut() {
+            match adapter {
+                StorageAdapterConfig::Local(local) => {
+                    if let Some(root) = &env_local_root {
+                        local.root = root.clone();
+                    }
+                }
+                StorageAdapterConfig::S3(s3) => {
+                    if s3.access_key_id.is_empty() {
+                        if let Some(k) = &env_s3_access {
+                            s3.access_key_id = k.clone();
+                        }
+                    }
+                    if s3.secret_access_key.is_empty() {
+                        if let Some(s) = &env_s3_secret {
+                            s3.secret_access_key = s.clone();
+                        }
+                    }
+                    if s3.session_token.is_none() {
+                        if let Some(t) = &env_s3_token {
+                            s3.session_token = Some(t.clone());
+                        }
+                    }
+                    if let Some(r) = &env_s3_region {
+                        if s3.region.is_empty() {
+                            s3.region = r.clone();
+                        }
+                    }
+                    if s3.bucket.is_empty() {
+                        if let Some(b) = &env_s3_bucket {
+                            s3.bucket = b.clone();
+                        }
+                    }
+                    if s3.endpoint.is_none() {
+                        if let Some(ep) = &env_s3_endpoint {
+                            s3.endpoint = Some(ep.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        if !cfg.services.contains_key(&cfg.default_service) {
+            return Err(AppError::Config(format!(
+                "Default storage service '{}' is not defined in config/storage.toml",
+                cfg.default_service
+            )));
         }
 
         Ok(cfg)

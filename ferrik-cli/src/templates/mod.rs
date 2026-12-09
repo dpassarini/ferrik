@@ -56,7 +56,7 @@ edition = "2021"
 {ferrik_dep}
 migration = {{ path = "migration" }}
 askama = "0.16"
-axum = "0.8"
+axum = {{ version = "0.8", features = ["multipart"] }}
 chrono = {{ version = "0.4", features = ["serde"] }}
 rust_decimal = {{ version = "1.36", features = ["serde-with-str"] }}
 schemars = {{ version = "1.2", features = ["chrono04", "rust_decimal1"] }}
@@ -203,6 +203,29 @@ min_connections = 1
     )
 }
 
+pub fn storage_toml() -> String {
+    r#"# ActiveStorage-inspired file storage configuration.
+# Override active service with FERRIK_STORAGE_SERVICE=s3.
+default_service = "local"
+max_file_size_bytes = 10485760
+
+[services.local]
+adapter = "local"
+root = "storage/blobs"
+# public_base_url = "https://example.com"
+
+# Uncomment to enable Amazon S3, MinIO, Cloudflare R2, or DigitalOcean Spaces:
+# [services.s3]
+# adapter = "s3"
+# bucket = "my-app-uploads"
+# region = "us-east-1"
+# endpoint = "http://127.0.0.1:9000"
+# force_path_style = true
+# prefix = "uploads"
+"#
+    .to_string()
+}
+
 pub fn env_file(ctx: &NewAppContext) -> String {
     format!(
         r#"FERRIK_ENV=development
@@ -223,6 +246,13 @@ FERRIK_HOST=127.0.0.1
 FERRIK_PORT=3000
 FERRIK_SECRET_KEY=replace-with-32-byte-hex-secret-in-production
 DATABASE_URL={url}
+# FERRIK_STORAGE_SERVICE=local
+# FERRIK_STORAGE_ROOT=storage/blobs
+# FERRIK_S3_BUCKET=my-app-uploads
+# FERRIK_S3_REGION=us-east-1
+# FERRIK_S3_ENDPOINT=http://127.0.0.1:9000
+# AWS_ACCESS_KEY_ID=
+# AWS_SECRET_ACCESS_KEY=
 "#,
         url = ctx.db.default_url(&ctx.app_name)
     )
@@ -259,6 +289,7 @@ pub fn gitignore() -> String {
 storage/*.sqlite3
 storage/*.sqlite3-shm
 storage/*.sqlite3-wal
+storage/blobs/
 .env
 "#
     .to_string()
@@ -393,7 +424,8 @@ pub mod views;
 // ferrik:lib_mods
 
 use axum::Router;
-use ferrik::config::AppConfig;
+use ferrik::config::{AppConfig, StorageConfig};
+use ferrik::storage::{HasStorage, StorageService};
 use sea_orm::DatabaseConnection;
 
 /// Shared application state injected into Axum handlers.
@@ -401,6 +433,17 @@ use sea_orm::DatabaseConnection;
 pub struct AppState {
     pub db: DatabaseConnection,
     pub config: AppConfig,
+    pub storage: StorageService,
+}
+
+impl HasStorage for AppState {
+    fn storage(&self) -> &StorageService {
+        &self.storage
+    }
+
+    fn storage_db(&self) -> &DatabaseConnection {
+        &self.db
+    }
 }
 
 // ferrik:default_auth_store
@@ -417,7 +460,28 @@ impl ferrik::auth::HasAgentKeyStore for AppState {
 
 /// Constructs the complete Axum router for this application.
 pub fn build_router(db: DatabaseConnection, config: AppConfig) -> Router {
-    let state = AppState { db, config };
+    let storage = StorageConfig::load()
+        .and_then(|cfg| StorageService::from_config(&cfg, config.secret_key.clone()))
+        .unwrap_or_else(|_| StorageService::local("storage/blobs", config.secret_key.clone()));
+    let state = AppState {
+        db,
+        config,
+        storage,
+    };
+    routes::register(state)
+}
+
+/// Constructs the complete Axum router with a custom [`StorageService`] (useful in tests).
+pub fn build_router_with_storage(
+    db: DatabaseConnection,
+    config: AppConfig,
+    storage: StorageService,
+) -> Router {
+    let state = AppState {
+        db,
+        config,
+        storage,
+    };
     routes::register(state)
 }
 "#

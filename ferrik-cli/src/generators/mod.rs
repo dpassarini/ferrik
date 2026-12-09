@@ -4,3 +4,4 @@ pub mod fields;
 pub mod metadata;
 pub mod model;
 pub mod scaffold;
+pub mod storage;

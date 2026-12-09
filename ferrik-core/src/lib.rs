@@ -12,6 +12,7 @@ pub mod extract;
 pub mod mcp;
 pub mod response;
 pub mod security;
+pub mod storage;
 pub mod testing;
 
 /// Framework version string.
@@ -29,7 +30,8 @@ pub mod prelude {
         DEFAULT_OAUTH_TOKEN_TTL_SECS, DEFAULT_SESSION_TTL_SECS, SESSION_COOKIE_NAME,
     };
     pub use crate::config::{
-        ephemeral_dev_secret, generate_secret_key, AppConfig, DatabaseConfig,
+        ephemeral_dev_secret, generate_secret_key, AppConfig, DatabaseConfig, LocalStorageConfig,
+        S3StorageConfig, StorageAdapterConfig, StorageConfig,
     };
     pub use crate::db;
     pub use crate::discovery::{
@@ -48,6 +50,12 @@ pub mod prelude {
         sign_csrf_token, verify_csrf_token, CsrfConfig, CsrfToken, RateLimiter, TimeoutConfig,
         CSRF_COOKIE_NAME, CSRF_FIELD_NAME, CSRF_HEADER_NAME, DEFAULT_ZERO_JS_CSP,
     };
+    pub use crate::storage::{
+        storage_router, Base64FileUpload, BlobSummary, DirectUploadResponse, HasStorage,
+        LocalStorageAdapter, MultipartForm, ObjectMetadata, RawFileUpload, S3StorageAdapter,
+        SignedUpload, SignedUrl, StorageAdapter, StorageService, StorageStore, StoredObject,
+        UploadPolicy, UploadedFile,
+    };
     pub use askama::Template;
     pub use async_trait::async_trait;
     pub use axum::http::StatusCode;
@@ -62,6 +70,7 @@ pub mod prelude {
 pub use askama;
 pub use async_trait;
 pub use axum;
+pub use bytes;
 pub use chrono;
 pub use rust_decimal;
 pub use schemars;

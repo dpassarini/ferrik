@@ -117,6 +117,58 @@ impl TestApp {
         .await
     }
 
+    /// Sends a `POST` request with `multipart/form-data` text fields and files.
+    pub async fn post_multipart(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+        files: &[(&str, &str, &str, &[u8])],
+    ) -> TestResponse {
+        let (boundary, payload) = encode_multipart(fields, files);
+        let content_type = format!("multipart/form-data; boundary={}", boundary);
+        self.send(
+            Method::POST,
+            path,
+            &[
+                (header::CONTENT_TYPE.as_str(), content_type.as_str()),
+                (header::ACCEPT.as_str(), "application/json"),
+            ],
+            Body::from(payload),
+        )
+        .await
+    }
+
+    /// Sends a `POST` request with a raw binary body and custom headers (e.g. `X-Filename`).
+    pub async fn post_bytes(
+        &self,
+        path: &str,
+        content_type: &str,
+        extra_headers: &[(&str, &str)],
+        bytes: Vec<u8>,
+    ) -> TestResponse {
+        let mut headers = vec![
+            (header::CONTENT_TYPE.as_str(), content_type),
+            (header::ACCEPT.as_str(), "application/json"),
+        ];
+        headers.extend_from_slice(extra_headers);
+        self.send(Method::POST, path, &headers, Body::from(bytes))
+            .await
+    }
+
+    /// Sends a `PUT` request with a raw binary body and custom headers (e.g. direct uploads).
+    pub async fn put_bytes(
+        &self,
+        path: &str,
+        content_type: &str,
+        extra_headers: &[(&str, &str)],
+        bytes: Vec<u8>,
+    ) -> TestResponse {
+        let mut headers = vec![(header::CONTENT_TYPE.as_str(), content_type)];
+        headers.extend_from_slice(extra_headers);
+        self.send(Method::PUT, path, &headers, Body::from(bytes))
+            .await
+    }
+
     /// Sends a `DELETE` request.
     pub async fn delete(&self, path: &str) -> TestResponse {
         self.send(
@@ -180,12 +232,14 @@ impl TestApp {
             .await
             .expect("Failed to read test response body")
             .to_bytes();
-        let body_text = String::from_utf8_lossy(&bytes).to_string();
+        let raw_body = bytes.to_vec();
+        let body_text = String::from_utf8_lossy(&raw_body).to_string();
 
         TestResponse {
             status,
             headers: resp_headers,
             body: body_text,
+            raw_body,
         }
     }
 
@@ -439,6 +493,33 @@ impl<'a> HumanTestClient<'a> {
             .await
     }
 
+    pub async fn post_multipart(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+        files: &[(&str, &str, &str, &[u8])],
+    ) -> TestResponse {
+        let (cookies, csrf_tok) = self.cookies_and_csrf();
+        let mut all_fields: Vec<(&str, &str)> = fields.to_vec();
+        if let Some(ref tok) = csrf_tok {
+            all_fields.push((crate::security::CSRF_FIELD_NAME, tok.as_str()));
+        }
+        let (boundary, payload) = encode_multipart(&all_fields, files);
+        let content_type = format!("multipart/form-data; boundary={}", boundary);
+        self.app
+            .send(
+                Method::POST,
+                path,
+                &[
+                    (header::CONTENT_TYPE.as_str(), content_type.as_str()),
+                    (header::ACCEPT.as_str(), "text/html"),
+                    (header::COOKIE.as_str(), cookies.as_str()),
+                ],
+                Body::from(payload),
+            )
+            .await
+    }
+
     pub async fn post_json<T: Serialize>(&self, path: &str, body: &T) -> TestResponse {
         let payload = serde_json::to_vec(body).expect("Failed to serialize JSON request body");
         let (cookies, csrf_tok) = self.cookies_and_csrf();
@@ -492,6 +573,7 @@ pub struct TestResponse {
     status: StatusCode,
     headers: HeaderMap,
     body: String,
+    raw_body: Vec<u8>,
 }
 
 impl TestResponse {
@@ -505,6 +587,10 @@ impl TestResponse {
 
     pub fn text(&self) -> &str {
         &self.body
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.raw_body
     }
 
     pub fn json<T: DeserializeOwned>(&self) -> T {
@@ -574,6 +660,40 @@ fn encode_form(fields: &[(&str, &str)]) -> String {
         .map(|(k, v)| format!("{}={}", percent_encode(k), percent_encode(v)))
         .collect::<Vec<_>>()
         .join("&")
+}
+
+fn encode_multipart(
+    fields: &[(&str, &str)],
+    files: &[(&str, &str, &str, &[u8])],
+) -> (String, Vec<u8>) {
+    let boundary = "----FerrikTestBoundary7MA4YWxkTrZu0gW".to_string();
+    let mut body = Vec::new();
+
+    for (name, value) in fields {
+        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{}\"\r\n\r\n", name).as_bytes(),
+        );
+        body.extend_from_slice(value.as_bytes());
+        body.extend_from_slice(b"\r\n");
+    }
+
+    for (field_name, filename, content_type, data) in files {
+        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
+        body.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\n",
+                field_name, filename
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(format!("Content-Type: {}\r\n\r\n", content_type).as_bytes());
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\r\n");
+    }
+
+    body.extend_from_slice(format!("--{}--\r\n", boundary).as_bytes());
+    (boundary, body)
 }
 
 fn percent_encode(input: &str) -> String {

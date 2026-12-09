@@ -138,6 +138,24 @@ pub enum GenerateCommand {
     /// Generate scoped AI Agent API key authentication (`agent_keys`, `AuthActor`, `/ai/auth/*`).
     #[command(name = "agent_auth")]
     AgentAuth(AgentAuthGenArgs),
+
+    /// Generate ActiveStorage-inspired file storage migrations (`storage_blobs`, `storage_attachments`), routes, and tests.
+    Storage(StorageGenArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct StorageGenArgs {
+    /// Skip generating `tests/storage_test.rs`.
+    #[arg(long)]
+    pub skip_tests: bool,
+
+    /// Overwrite existing generated files.
+    #[arg(long)]
+    pub force: bool,
+
+    /// Target Ferrik project directory (defaults to current working directory).
+    #[arg(long)]
+    pub project_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]

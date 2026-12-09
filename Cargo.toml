@@ -15,7 +15,9 @@ repository = "https://github.com/dpassarini/ferrik"
 anyhow = "1.0"
 askama = "0.16"
 async-trait = "0.1"
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
+bytes = "1.7"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
 dotenvy = "0.15"
@@ -24,6 +26,7 @@ http = "1.1"
 http-body-util = "0.1"
 insta = { version = "1.40", features = ["json", "redactions"] }
 rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rust_decimal = { version = "1.36", features = ["serde-with-str"] }
 schemars = { version = "1.2", features = ["chrono04", "rust_decimal1"] }
 sea-orm = { version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "macros", "with-chrono", "with-rust_decimal"] }
@@ -39,4 +42,5 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["fs", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2.5"
 validator = { version = "0.21", features = ["derive"] }
