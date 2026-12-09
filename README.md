@@ -55,6 +55,7 @@ ferrik generate scaffold <ModelName> <field:type...> [--protected] [--skip-tests
 ferrik generate model <ModelName> <field:type...> [--skip-tests] [--force] [--json]
 ferrik generate controller <Name> [actions...] [--protected] [--skip-tests] [--force] [--json]
 ferrik generate agent_auth [--skip-tests] [--force] [--json]
+ferrik generate storage [--skip-tests] [--force] [--json]
 
 # Database migrations
 ferrik db migrate [--json]
@@ -80,7 +81,9 @@ my_app/
 │   └── schema.json               # Current DB schema snapshot (updated on db migrate)
 ├── config/
 │   ├── app.toml                  # Server port, environment, MCP & AI discovery flags
-│   └── database.toml             # Pool settings and driver configs
+│   ├── cache.toml                # Cache stores (memory_store, memcached, redis)
+│   ├── database.toml             # Pool settings and driver configs
+│   └── storage.toml              # ActiveStorage-inspired adapters (local, s3)
 ├── migration/                    # Isolated SeaORM migration crate for fast incremental builds
 │   ├── Cargo.toml
 │   └── src/
@@ -134,6 +137,8 @@ my_app/
 - [Directory Structure](docs/directory-structure.md)
 - [Global AI Discovery Protocol](docs/ai-discovery.md)
 - [Native MCP Server & Agent Authentication](docs/mcp-and-agent-auth.md)
+- [File Storage (Local & S3)](docs/storage.md)
+- [Caching (MemoryStore, Memcached & Redis)](docs/cache.md)
 - [Testing Framework & Coverage](docs/testing.md)
 
 ## License
