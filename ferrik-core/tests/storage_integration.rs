@@ -308,4 +308,88 @@ async fn form_multipart_with_csrf_and_api_uploads_and_direct_uploads() {
     let direct_dl = app.get_json(&direct.blob.url).await;
     direct_dl.assert_ok();
     assert_eq!(direct_dl.bytes(), payload);
+
+    // 7. Multi-file multipart upload, attachment disposition, and RawFileUpload query param
+    let multi: serde_json::Value = app
+        .post_multipart(
+            "/storage/blobs",
+            &[],
+            &[
+                ("files", "one.txt", "text/plain", b"111"),
+                ("files", "two.txt", "text/plain", b"222"),
+            ],
+        )
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json();
+    assert_eq!(multi["blobs"].as_array().unwrap().len(), 2);
+
+    let first_url = multi["blobs"][0]["url"].as_str().unwrap();
+    let att_dl = app.get_json(&format!("{}?disposition=attachment", first_url)).await;
+    att_dl.assert_ok();
+    att_dl.assert_header_contains("content-disposition", "attachment;");
+
+    let query_raw: BlobSummary = app
+        .post_bytes(
+            "/storage/blobs?filename=via_query.txt",
+            "text/plain",
+            &[],
+            b"query-body".to_vec(),
+        )
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json();
+    assert_eq!(query_raw.filename, "via_query.txt");
+
+    // Delete blob via DELETE /storage/blobs/{key}
+    app.delete(&query_raw.url)
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    app.get_json(&query_raw.url)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn storage_service_helpers_and_disk_token_edge_cases() {
+    use ferrik_core::storage::{
+        sanitize_filename, sign_disk_token, validate_blob_key, verify_disk_token,
+        LocalDiskTokenClaims,
+    };
+
+    let dir = tempdir().unwrap();
+    let svc = StorageService::local(dir.path(), "secret-key-for-tests-32-bytes!!")
+        .with_max_file_size_bytes(4096);
+    assert_eq!(svc.max_file_size_bytes(), 4096);
+    assert_eq!(svc.service_names(), vec!["local"]);
+    assert!(svc.adapter("missing").is_err());
+    assert!(svc.clone().with_default_service("missing").is_err());
+    assert!(format!("{:?}", svc).contains("StorageService"));
+
+    assert_eq!(sanitize_filename("../foo/bar.png"), "bar.png");
+    assert_eq!(sanitize_filename(".."), "upload.bin");
+    assert!(validate_blob_key("").is_err());
+    assert!(validate_blob_key("bad key!").is_err());
+
+    let claims = LocalDiskTokenClaims {
+        purpose: "download".to_string(),
+        key: "validkey1234".to_string(),
+        filename: Some("a.txt".to_string()),
+        content_type: Some("text/plain".to_string()),
+        content_length: None,
+        checksum_sha256: None,
+        exp: chrono::Utc::now().timestamp() + 60,
+    };
+    let tok = sign_disk_token(&claims, "secret").unwrap();
+    assert!(verify_disk_token(&tok, "secret", "download").is_ok());
+    assert!(verify_disk_token(&tok, "wrong-secret", "download").is_err());
+    assert!(verify_disk_token(&tok, "secret", "upload").is_err());
+    assert!(verify_disk_token("malformed", "secret", "download").is_err());
+
+    let expired = LocalDiskTokenClaims {
+        exp: chrono::Utc::now().timestamp() - 10,
+        ..claims
+    };
+    let exp_tok = sign_disk_token(&expired, "secret").unwrap();
+    assert!(verify_disk_token(&exp_tok, "secret", "download").is_err());
 }

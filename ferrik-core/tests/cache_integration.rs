@@ -171,3 +171,43 @@ async fn cache_store_rails_style_fetch_multi_counters_and_validation() {
     cache.clear().await.unwrap();
     assert!(!cache.exist("users/42").await.unwrap());
 }
+
+#[tokio::test]
+async fn cache_store_builders_errors_and_adapter_validation() {
+    use ferrik_core::cache::{MemcachedAdapter, MemoryStore, RedisAdapter};
+    use ferrik_core::config::{MemcachedConfig, MemoryStoreConfig, RedisConfig};
+
+    let mem = MemoryStore::new(MemoryStoreConfig::default());
+    assert!(mem.is_empty());
+    let cache = CacheStore::default()
+        .with_adapter("secondary", Arc::new(mem.clone()))
+        .with_namespace("");
+    assert_eq!(cache.store_names(), vec!["memory_store", "secondary"]);
+    assert!(cache.store("unknown").is_err());
+    assert!(format!("{:?}", cache).contains("CacheStore"));
+    assert!(cache.read_multi::<String>(&[]).await.unwrap().is_empty());
+
+    // Invalid counter value on MemoryStore
+    cache
+        .write("not_a_number", &"hello", None)
+        .await
+        .unwrap();
+    assert!(cache.increment("not_a_number", 1, None).await.is_err());
+
+    // Adapter config validation
+    assert!(MemcachedAdapter::new(MemcachedConfig {
+        servers: vec![],
+        timeout_ms: 500,
+    })
+    .is_err());
+    assert!(RedisAdapter::new(RedisConfig {
+        url: "http://127.0.0.1:6379".to_string(),
+        timeout_ms: 500,
+    })
+    .is_err());
+    assert!(RedisAdapter::new(RedisConfig {
+        url: "redis://127.0.0.1:6379/notadb".to_string(),
+        timeout_ms: 500,
+    })
+    .is_err());
+}

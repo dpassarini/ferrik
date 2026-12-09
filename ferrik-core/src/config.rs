@@ -803,4 +803,106 @@ mod tests {
         let loaded = AppConfig::load_from_path(&valid_prod).unwrap();
         assert_eq!(loaded.secret_key, strong);
     }
+
+    #[test]
+    fn loads_storage_and_cache_defaults_and_env_overrides() {
+        let dir = tempdir().unwrap();
+
+        // Defaults when files are missing
+        let storage_def = StorageConfig::load_from_path(&dir.path().join("missing_storage.toml")).unwrap();
+        assert_eq!(storage_def.default_service, "local");
+        assert_eq!(storage_def.max_file_size_bytes, DEFAULT_MAX_FILE_SIZE_BYTES);
+
+        let cache_def = CacheConfig::load_from_path(&dir.path().join("missing_cache.toml")).unwrap();
+        assert_eq!(cache_def.default_store, "memory_store");
+        assert!(cache_def.stores.contains_key("memory_store"));
+
+        // Invalid TOML & missing default service/store
+        let bad_toml = dir.path().join("bad_sc.toml");
+        std::fs::write(&bad_toml, "broken = [").unwrap();
+        assert!(StorageConfig::load_from_path(&bad_toml).is_err());
+        assert!(CacheConfig::load_from_path(&bad_toml).is_err());
+
+        let unknown_svc = dir.path().join("unknown_svc.toml");
+        std::fs::write(&unknown_svc, "default_service = \"nonexistent\"\n").unwrap();
+        assert!(StorageConfig::load_from_path(&unknown_svc).is_err());
+
+        let unknown_store = dir.path().join("unknown_store.toml");
+        std::fs::write(&unknown_store, "default_store = \"nonexistent\"\n").unwrap();
+        assert!(CacheConfig::load_from_path(&unknown_store).is_err());
+
+        // Env overrides for storage & cache (cleaned up before exit)
+        let storage_toml = dir.path().join("storage_env.toml");
+        std::fs::write(
+            &storage_toml,
+            "default_service = \"local\"\n\n[services.local]\nadapter = \"local\"\n\n[services.s3]\nadapter = \"s3\"\nbucket = \"\"\nregion = \"\"\n",
+        )
+        .unwrap();
+        let cache_toml = dir.path().join("cache_env.toml");
+        std::fs::write(
+            &cache_toml,
+            "default_store = \"memory_store\"\n\n[stores.memory_store]\nadapter = \"memory_store\"\n\n[stores.redis]\nadapter = \"redis\"\n\n[stores.memcached]\nadapter = \"memcached\"\n",
+        )
+        .unwrap();
+
+        std::env::set_var("FERRIK_STORAGE_SERVICE", "s3");
+        std::env::set_var("FERRIK_STORAGE_MAX_FILE_BYTES", "2048");
+        std::env::set_var("FERRIK_STORAGE_ROOT", "custom/blobs");
+        std::env::set_var("FERRIK_S3_ACCESS_KEY_ID", "ak");
+        std::env::set_var("FERRIK_S3_SECRET_ACCESS_KEY", "sk");
+        std::env::set_var("FERRIK_S3_SESSION_TOKEN", "st");
+        std::env::set_var("FERRIK_S3_REGION", "eu-west-1");
+        std::env::set_var("FERRIK_S3_BUCKET", "env-bucket");
+        std::env::set_var("FERRIK_S3_ENDPOINT", "http://127.0.0.1:9000");
+
+        std::env::set_var("FERRIK_CACHE_STORE", "redis");
+        std::env::set_var("FERRIK_CACHE_NAMESPACE", "env_ns");
+        std::env::set_var("FERRIK_CACHE_TTL_SECS", "90");
+        std::env::set_var("FERRIK_REDIS_URL", "redis://127.0.0.1:6379/3");
+        std::env::set_var("FERRIK_MEMCACHED_SERVERS", "127.0.0.1:11211,127.0.0.1:11212");
+
+        let s_loaded = StorageConfig::load_from_path(&storage_toml).unwrap();
+        let c_loaded = CacheConfig::load_from_path(&cache_toml).unwrap();
+
+        for var in [
+            "FERRIK_STORAGE_SERVICE",
+            "FERRIK_STORAGE_MAX_FILE_BYTES",
+            "FERRIK_STORAGE_ROOT",
+            "FERRIK_S3_ACCESS_KEY_ID",
+            "FERRIK_S3_SECRET_ACCESS_KEY",
+            "FERRIK_S3_SESSION_TOKEN",
+            "FERRIK_S3_REGION",
+            "FERRIK_S3_BUCKET",
+            "FERRIK_S3_ENDPOINT",
+            "FERRIK_CACHE_STORE",
+            "FERRIK_CACHE_NAMESPACE",
+            "FERRIK_CACHE_TTL_SECS",
+            "FERRIK_REDIS_URL",
+            "FERRIK_MEMCACHED_SERVERS",
+        ] {
+            std::env::remove_var(var);
+        }
+
+        assert_eq!(s_loaded.default_service, "s3");
+        assert_eq!(s_loaded.max_file_size_bytes, 2048);
+        match s_loaded.services.get("s3").unwrap() {
+            StorageAdapterConfig::S3(s3) => {
+                assert_eq!(s3.bucket, "env-bucket");
+                assert_eq!(s3.region, "eu-west-1");
+                assert_eq!(s3.access_key_id, "ak");
+                assert_eq!(s3.secret_access_key, "sk");
+                assert_eq!(s3.session_token.as_deref(), Some("st"));
+                assert_eq!(s3.endpoint.as_deref(), Some("http://127.0.0.1:9000"));
+            }
+            _ => panic!("expected s3"),
+        }
+
+        assert_eq!(c_loaded.default_store, "redis");
+        assert_eq!(c_loaded.namespace.as_deref(), Some("env_ns"));
+        assert_eq!(c_loaded.default_ttl_secs, Some(90));
+        match c_loaded.stores.get("memcached").unwrap() {
+            CacheAdapterConfig::Memcached(mc) => assert_eq!(mc.servers.len(), 2),
+            _ => panic!("expected memcached"),
+        }
+    }
 }
