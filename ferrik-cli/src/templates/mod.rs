@@ -226,6 +226,34 @@ root = "storage/blobs"
     .to_string()
 }
 
+pub fn cache_toml(ctx: &NewAppContext) -> String {
+    format!(
+        r#"# Rails ActiveSupport::Cache-inspired configuration.
+# Override active store with FERRIK_CACHE_STORE=redis or FERRIK_CACHE_STORE=memcached.
+default_store = "memory_store"
+namespace = "{app}"
+default_ttl_secs = 300
+
+[stores.memory_store]
+adapter = "memory_store"
+max_entries = 10000
+
+# Uncomment to enable Redis:
+# [stores.redis]
+# adapter = "redis"
+# url = "redis://127.0.0.1:6379/0"
+# timeout_ms = 2000
+
+# Uncomment to enable Memcached:
+# [stores.memcached]
+# adapter = "memcached"
+# servers = ["127.0.0.1:11211"]
+# timeout_ms = 2000
+"#,
+        app = ctx.app_name
+    )
+}
+
 pub fn env_file(ctx: &NewAppContext) -> String {
     format!(
         r#"FERRIK_ENV=development
@@ -253,6 +281,9 @@ DATABASE_URL={url}
 # FERRIK_S3_ENDPOINT=http://127.0.0.1:9000
 # AWS_ACCESS_KEY_ID=
 # AWS_SECRET_ACCESS_KEY=
+# FERRIK_CACHE_STORE=memory_store
+# REDIS_URL=redis://127.0.0.1:6379/0
+# MEMCACHED_SERVERS=127.0.0.1:11211
 "#,
         url = ctx.db.default_url(&ctx.app_name)
     )
@@ -424,7 +455,8 @@ pub mod views;
 // ferrik:lib_mods
 
 use axum::Router;
-use ferrik::config::{AppConfig, StorageConfig};
+use ferrik::cache::{CacheStore, HasCache};
+use ferrik::config::{AppConfig, CacheConfig, StorageConfig};
 use ferrik::storage::{HasStorage, StorageService};
 use sea_orm::DatabaseConnection;
 
@@ -434,6 +466,7 @@ pub struct AppState {
     pub db: DatabaseConnection,
     pub config: AppConfig,
     pub storage: StorageService,
+    pub cache: CacheStore,
 }
 
 impl HasStorage for AppState {
@@ -443,6 +476,12 @@ impl HasStorage for AppState {
 
     fn storage_db(&self) -> &DatabaseConnection {
         &self.db
+    }
+}
+
+impl HasCache for AppState {
+    fn cache(&self) -> &CacheStore {
+        &self.cache
     }
 }
 
@@ -463,10 +502,14 @@ pub fn build_router(db: DatabaseConnection, config: AppConfig) -> Router {
     let storage = StorageConfig::load()
         .and_then(|cfg| StorageService::from_config(&cfg, config.secret_key.clone()))
         .unwrap_or_else(|_| StorageService::local("storage/blobs", config.secret_key.clone()));
+    let cache = CacheConfig::load()
+        .and_then(|cfg| CacheStore::from_config(&cfg))
+        .unwrap_or_else(|_| CacheStore::memory());
     let state = AppState {
         db,
         config,
         storage,
+        cache,
     };
     routes::register(state)
 }
@@ -481,6 +524,7 @@ pub fn build_router_with_storage(
         db,
         config,
         storage,
+        cache: CacheStore::memory(),
     };
     routes::register(state)
 }

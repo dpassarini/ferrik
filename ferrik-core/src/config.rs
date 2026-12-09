@@ -499,6 +499,227 @@ impl StorageConfig {
     }
 }
 
+/// Default maximum number of entries held in [`crate::cache::MemoryStore`].
+pub const DEFAULT_MEMORY_CACHE_MAX_ENTRIES: usize = 10_000;
+
+/// Default network timeout (in milliseconds) for Redis and Memcached adapters.
+pub const DEFAULT_CACHE_IO_TIMEOUT_MS: u64 = 2_000;
+
+/// Top-level cache configuration loaded from `config/cache.toml` and environment overrides.
+///
+/// Inspired by Rails `ActiveSupport::Cache`, supporting named stores (`memory_store`,
+/// `memcached`, `redis`) with one active `default_store`, optional key `namespace`,
+/// and optional `default_ttl_secs`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CacheConfig {
+    /// Name of the active store key in `stores` (defaults to `"memory_store"`).
+    #[serde(default = "default_cache_store_name")]
+    pub default_store: String,
+    /// Optional key prefix applied to every cache key (e.g. `"my_app:production"`).
+    #[serde(default)]
+    pub namespace: Option<String>,
+    /// Optional default TTL in seconds when callers pass `None` for `expires_in`.
+    #[serde(default)]
+    pub default_ttl_secs: Option<u64>,
+    /// Named cache backend configurations.
+    #[serde(default = "default_cache_stores")]
+    pub stores: BTreeMap<String, CacheAdapterConfig>,
+}
+
+/// Configuration for a single named cache backend adapter.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "adapter", rename_all = "snake_case")]
+pub enum CacheAdapterConfig {
+    /// In-process thread-safe memory store (Rails `ActiveSupport::Cache::MemoryStore`).
+    MemoryStore(MemoryStoreConfig),
+    /// Memcached client over TCP ASCII protocol (Rails `ActiveSupport::Cache::MemCacheStore`).
+    Memcached(MemcachedConfig),
+    /// Redis client over TCP RESP2 protocol (Rails `ActiveSupport::Cache::RedisCacheStore`).
+    Redis(RedisConfig),
+}
+
+/// Configuration for [`crate::cache::MemoryStore`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryStoreConfig {
+    /// Maximum number of entries retained in memory before evicting oldest entries (`0` = unbounded).
+    #[serde(default = "default_memory_cache_max_entries")]
+    pub max_entries: usize,
+}
+
+impl Default for MemoryStoreConfig {
+    fn default() -> Self {
+        Self {
+            max_entries: default_memory_cache_max_entries(),
+        }
+    }
+}
+
+/// Configuration for [`crate::cache::MemcachedAdapter`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemcachedConfig {
+    /// One or more `host:port` Memcached server addresses (defaults to `["127.0.0.1:11211"]`).
+    #[serde(default = "default_memcached_servers")]
+    pub servers: Vec<String>,
+    /// TCP connect & read/write timeout in milliseconds (defaults to `2000`).
+    #[serde(default = "default_cache_io_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+impl Default for MemcachedConfig {
+    fn default() -> Self {
+        Self {
+            servers: default_memcached_servers(),
+            timeout_ms: default_cache_io_timeout_ms(),
+        }
+    }
+}
+
+/// Configuration for [`crate::cache::RedisAdapter`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RedisConfig {
+    /// Redis connection URL (`redis://[user:pass@]host[:port][/db]`, defaults to `"redis://127.0.0.1:6379/0"`).
+    #[serde(default = "default_redis_url")]
+    pub url: String,
+    /// TCP connect & read/write timeout in milliseconds (defaults to `2000`).
+    #[serde(default = "default_cache_io_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+impl Default for RedisConfig {
+    fn default() -> Self {
+        Self {
+            url: default_redis_url(),
+            timeout_ms: default_cache_io_timeout_ms(),
+        }
+    }
+}
+
+fn default_cache_store_name() -> String {
+    "memory_store".to_string()
+}
+
+fn default_memory_cache_max_entries() -> usize {
+    DEFAULT_MEMORY_CACHE_MAX_ENTRIES
+}
+
+fn default_cache_io_timeout_ms() -> u64 {
+    DEFAULT_CACHE_IO_TIMEOUT_MS
+}
+
+fn default_memcached_servers() -> Vec<String> {
+    vec!["127.0.0.1:11211".to_string()]
+}
+
+fn default_redis_url() -> String {
+    "redis://127.0.0.1:6379/0".to_string()
+}
+
+fn default_cache_stores() -> BTreeMap<String, CacheAdapterConfig> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "memory_store".to_string(),
+        CacheAdapterConfig::MemoryStore(MemoryStoreConfig::default()),
+    );
+    map
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            default_store: default_cache_store_name(),
+            namespace: None,
+            default_ttl_secs: None,
+            stores: default_cache_stores(),
+        }
+    }
+}
+
+impl CacheConfig {
+    /// Loads cache configuration from `config/cache.toml` (if present) and applies
+    /// environment variable overrides (`FERRIK_CACHE_STORE`, `FERRIK_CACHE_NAMESPACE`,
+    /// `FERRIK_CACHE_TTL_SECS`, `REDIS_URL`, `FERRIK_REDIS_URL`, `MEMCACHED_SERVERS`,
+    /// `FERRIK_MEMCACHED_SERVERS`).
+    pub fn load() -> Result<Self, AppError> {
+        let _ = dotenvy::dotenv();
+        Self::load_from_path(Path::new("config/cache.toml"))
+    }
+
+    /// Loads cache configuration from a specific TOML path and applies env overrides.
+    pub fn load_from_path(path: &Path) -> Result<Self, AppError> {
+        let mut cfg = if path.exists() {
+            let content = std::fs::read_to_string(path).map_err(|e| {
+                AppError::Config(format!("Failed to read {}: {}", path.display(), e))
+            })?;
+            toml::from_str::<CacheConfig>(&content)
+                .map_err(|e| AppError::Config(format!("Invalid {}: {}", path.display(), e)))?
+        } else {
+            CacheConfig::default()
+        };
+
+        if cfg.stores.is_empty() {
+            cfg.stores = default_cache_stores();
+        }
+
+        if let Ok(store) = std::env::var("FERRIK_CACHE_STORE") {
+            let trimmed = store.trim();
+            if !trimmed.is_empty() {
+                cfg.default_store = trimmed.to_string();
+            }
+        }
+        if let Ok(ns) = std::env::var("FERRIK_CACHE_NAMESPACE") {
+            let trimmed = ns.trim();
+            if !trimmed.is_empty() {
+                cfg.namespace = Some(trimmed.to_string());
+            }
+        }
+        if let Ok(ttl) = std::env::var("FERRIK_CACHE_TTL_SECS") {
+            if let Ok(parsed) = ttl.trim().parse::<u64>() {
+                cfg.default_ttl_secs = Some(parsed);
+            }
+        }
+
+        let env_redis_url = std::env::var("FERRIK_REDIS_URL")
+            .or_else(|_| std::env::var("REDIS_URL"))
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let env_memcached_servers = std::env::var("FERRIK_MEMCACHED_SERVERS")
+            .or_else(|_| std::env::var("MEMCACHED_SERVERS"))
+            .ok()
+            .map(|raw| {
+                raw.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty());
+
+        for store in cfg.stores.values_mut() {
+            match store {
+                CacheAdapterConfig::MemoryStore(_) => {}
+                CacheAdapterConfig::Redis(redis) => {
+                    if let Some(url) = &env_redis_url {
+                        redis.url = url.clone();
+                    }
+                }
+                CacheAdapterConfig::Memcached(mc) => {
+                    if let Some(servers) = &env_memcached_servers {
+                        mc.servers = servers.clone();
+                    }
+                }
+            }
+        }
+
+        if !cfg.stores.contains_key(&cfg.default_store) {
+            return Err(AppError::Config(format!(
+                "Default cache store '{}' is not defined in config/cache.toml",
+                cfg.default_store
+            )));
+        }
+
+        Ok(cfg)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

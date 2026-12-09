@@ -4,6 +4,7 @@
 //! multi-database SeaORM helpers, unified error handling, and the `testing` harness.
 
 pub mod auth;
+pub mod cache;
 pub mod config;
 pub mod db;
 pub mod discovery;
@@ -29,8 +30,13 @@ pub mod prelude {
         OAuthTokenResponse, SessionClaims, UserSession, AGENT_KEY_PREFIX, AGENT_TOKEN_PREFIX,
         DEFAULT_OAUTH_TOKEN_TTL_SECS, DEFAULT_SESSION_TTL_SECS, SESSION_COOKIE_NAME,
     };
+    pub use crate::cache::{
+        CacheAdapter, CacheOptions, CacheStore, HasCache, MemcachedAdapter, MemoryStore,
+        RedisAdapter,
+    };
     pub use crate::config::{
-        ephemeral_dev_secret, generate_secret_key, AppConfig, DatabaseConfig, LocalStorageConfig,
+        ephemeral_dev_secret, generate_secret_key, AppConfig, CacheAdapterConfig, CacheConfig,
+        DatabaseConfig, LocalStorageConfig, MemcachedConfig, MemoryStoreConfig, RedisConfig,
         S3StorageConfig, StorageAdapterConfig, StorageConfig,
     };
     pub use crate::db;
