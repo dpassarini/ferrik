@@ -22,6 +22,16 @@ use crate::storage::{
 
 const MAX_PRESIGN_EXPIRES_SECS: u64 = 7 * 24 * 60 * 60; // AWS SigV4 max: 7 days
 
+struct SignRequestParams<'a> {
+    method: &'a str,
+    canonical_uri: &'a str,
+    query: &'a [(String, String)],
+    host: &'a str,
+    extra_headers: &'a BTreeMap<String, String>,
+    payload_hash: &'a str,
+    now: DateTime<Utc>,
+}
+
 /// Amazon S3 and S3-compatible [`StorageAdapter`] implementation.
 #[derive(Debug, Clone)]
 pub struct S3StorageAdapter {
@@ -120,41 +130,38 @@ impl S3StorageAdapter {
     /// Builds signed SigV4 headers for an S3 HTTP request.
     fn sign_request_headers(
         &self,
-        method: &str,
-        canonical_uri: &str,
-        query: &[(String, String)],
-        host: &str,
-        extra_headers: &BTreeMap<String, String>,
-        payload_hash: &str,
-        now: DateTime<Utc>,
+        params: &SignRequestParams<'_>,
     ) -> Result<BTreeMap<String, String>, AppError> {
         let (access_key, secret_key) = self.require_credentials()?;
-        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-        let date_stamp = now.format("%Y%m%d").to_string();
+        let amz_date = params.now.format("%Y%m%dT%H%M%SZ").to_string();
+        let date_stamp = params.now.format("%Y%m%d").to_string();
         let credential_scope = format!("{}/{}/s3/aws4_request", date_stamp, self.config.region);
 
         let mut headers: BTreeMap<String, String> = BTreeMap::new();
-        headers.insert("host".to_string(), host.to_string());
-        headers.insert("x-amz-content-sha256".to_string(), payload_hash.to_string());
+        headers.insert("host".to_string(), params.host.to_string());
+        headers.insert(
+            "x-amz-content-sha256".to_string(),
+            params.payload_hash.to_string(),
+        );
         headers.insert("x-amz-date".to_string(), amz_date.clone());
         if let Some(token) = &self.config.session_token {
             headers.insert("x-amz-security-token".to_string(), token.clone());
         }
-        for (k, v) in extra_headers {
+        for (k, v) in params.extra_headers {
             headers.insert(k.to_ascii_lowercase(), v.trim().to_string());
         }
 
-        let canonical_query = build_canonical_query(query);
+        let canonical_query = build_canonical_query(params.query);
         let (canonical_headers, signed_headers) = build_canonical_headers(&headers);
 
         let canonical_request = format!(
             "{}\n{}\n{}\n{}\n{}\n{}",
-            method,
-            canonical_uri,
+            params.method,
+            params.canonical_uri,
             canonical_query,
             canonical_headers,
             signed_headers,
-            payload_hash
+            params.payload_hash
         );
 
         let string_to_sign = format!(
@@ -245,15 +252,15 @@ impl S3StorageAdapter {
     ) -> Result<reqwest::Response, AppError> {
         let (origin, host, canonical_uri) = self.resolve_target(object_key)?;
         let payload_hash = sha256_hex(&body);
-        let signed = self.sign_request_headers(
-            method.as_str(),
-            &canonical_uri,
-            &[],
-            &host,
-            &extra_headers,
-            &payload_hash,
-            Utc::now(),
-        )?;
+        let signed = self.sign_request_headers(&SignRequestParams {
+            method: method.as_str(),
+            canonical_uri: &canonical_uri,
+            query: &[],
+            host: &host,
+            extra_headers: &extra_headers,
+            payload_hash: &payload_hash,
+            now: Utc::now(),
+        })?;
 
         let url = format!("{}{}", origin, canonical_uri);
         let mut req = self.client.request(method, &url);
@@ -581,16 +588,18 @@ mod tests {
         assert_eq!(host, "my-bucket.s3.us-east-1.amazonaws.com");
         assert_eq!(uri, "/uploads/file123.txt");
 
+        let empty_headers = BTreeMap::new();
+        let payload_hash = sha256_hex(b"");
         let headers = adapter
-            .sign_request_headers(
-                "GET",
-                &uri,
-                &[],
-                &host,
-                &BTreeMap::new(),
-                &sha256_hex(b""),
-                fixed_time,
-            )
+            .sign_request_headers(&SignRequestParams {
+                method: "GET",
+                canonical_uri: &uri,
+                query: &[],
+                host: &host,
+                extra_headers: &empty_headers,
+                payload_hash: &payload_hash,
+                now: fixed_time,
+            })
             .unwrap();
         let auth = headers.get("authorization").unwrap();
         assert!(auth.starts_with(
