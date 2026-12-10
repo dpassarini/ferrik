@@ -510,7 +510,7 @@ fn render_index_tailwind_html(plural: &str, plural_pascal: &str, fields: &[Field
             <div class="inline-flex items-center gap-3">
               <a href="/{plural}/{{{{ item.id }}}}" class="font-medium text-brand-600 hover:underline dark:text-brand-400">Show</a>
               <a href="/{plural}/{{{{ item.id }}}}/edit" class="font-medium text-slate-700 hover:underline dark:text-slate-300">Edit</a>
-              <form method="post" action="/{plural}/{{{{ item.id }}}}/delete" class="inline">
+              <form method="post" action="/{plural}/{{{{ item.id }}}}/delete" class="m-0 inline-flex items-center">
                 <button type="submit" class="inline-flex cursor-pointer items-center rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-red-500">Delete</button>
               </form>
             </div>
@@ -612,7 +612,7 @@ fn render_show_tailwind_html(
     <nav aria-label="{singular} actions" class="flex flex-wrap items-center gap-3">
       <a href="/{plural}" class="inline-flex items-center rounded-md bg-white px-3.5 py-2 text-sm font-medium text-slate-700 no-underline shadow-sm ring-1 ring-slate-300 transition-colors hover:bg-slate-50 dark:bg-slate-900 dark:text-slate-200 dark:ring-slate-700 dark:hover:bg-slate-800">Back to {plural}</a>
       <a href="/{plural}/{{{{ item.id }}}}/edit" class="inline-flex items-center rounded-md bg-brand-600 px-3.5 py-2 text-sm font-semibold text-white no-underline shadow-sm transition-colors hover:bg-brand-500">Edit</a>
-      <form method="post" action="/{plural}/{{{{ item.id }}}}/delete" class="inline">
+      <form method="post" action="/{plural}/{{{{ item.id }}}}/delete" class="m-0 inline-flex items-center">
         <button type="submit" class="inline-flex cursor-pointer items-center rounded-md bg-red-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-red-500">Delete</button>
       </form>
     </nav>
@@ -646,7 +646,7 @@ fn render_new_html(plural: &str, model_name: &str, css: CssFramework) -> String 
 {{% block content %}}
 <article class="max-w-2xl space-y-6">
   <h1 class="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">New {model_name}</h1>
-  <form method="post" action="/{plural}" class="space-y-5 rounded-xl bg-white p-6 shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
+  <form method="post" action="/{plural}" class="flex flex-col gap-5 rounded-xl bg-white p-6 shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
     {{% include "{plural}/_form.html" %}}
     <div class="flex flex-wrap items-center gap-4 pt-2">
       <button type="submit" class="inline-flex cursor-pointer items-center rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-500">Create {model_name}</button>
@@ -691,7 +691,7 @@ fn render_edit_html(plural: &str, model_name: &str, css: CssFramework) -> String
 {{% block content %}}
 <article class="max-w-2xl space-y-6">
   <h1 class="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">Edit {model_name} #{{{{ id }}}}</h1>
-  <form method="post" action="/{plural}/{{{{ id }}}}" class="space-y-5 rounded-xl bg-white p-6 shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
+  <form method="post" action="/{plural}/{{{{ id }}}}" class="flex flex-col gap-5 rounded-xl bg-white p-6 shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
     {{% include "{plural}/_form.html" %}}
     <div class="flex flex-wrap items-center gap-4 pt-2">
       <button type="submit" class="inline-flex cursor-pointer items-center rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-500">Update {model_name}</button>

@@ -461,10 +461,6 @@ pub fn tailwind_application_css() -> String {
   --color-brand-950: oklch(26.6% 0.079 36.259);
 }
 
-/*
- * Semantic defaults so class-free generated views (scaffolds, controllers) look polished
- * out of the box. Utility classes in your templates always win over these base styles.
- */
 @layer base {
   html {
     color-scheme: light dark;
@@ -475,103 +471,8 @@ pub fn tailwind_application_css() -> String {
     @apply bg-slate-50 text-slate-800 dark:bg-slate-950 dark:text-slate-200;
   }
 
-  main h1 {
-    @apply text-3xl font-bold tracking-tight text-slate-900 dark:text-white;
-  }
-
-  main h2 {
-    @apply text-xl font-semibold text-slate-900 dark:text-white;
-  }
-
-  main h3 {
-    @apply text-lg font-semibold text-slate-900 dark:text-white;
-  }
-
-  main p {
-    @apply leading-7;
-  }
-
-  main a {
-    @apply font-medium text-brand-600 underline-offset-4 hover:underline dark:text-brand-400;
-  }
-
-  main article > * + *,
-  main > header + * {
-    @apply mt-6;
-  }
-
-  main > header {
-    @apply flex flex-wrap items-center justify-between gap-4;
-  }
-
-  main table {
-    @apply w-full overflow-hidden rounded-lg bg-white text-left text-sm shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800;
-  }
-
-  main thead {
-    @apply bg-slate-100 dark:bg-slate-800/60;
-  }
-
-  main th {
-    @apply px-4 py-3 font-semibold text-slate-900 dark:text-white;
-  }
-
-  main td {
-    @apply border-t border-slate-100 px-4 py-3 dark:border-slate-800;
-  }
-
-  main td > * + * {
-    @apply ml-3;
-  }
-
-  main form {
-    @apply grid max-w-xl gap-5;
-  }
-
-  main td form,
-  main nav form {
-    @apply inline-flex max-w-none;
-  }
-
-  main label {
-    @apply grid gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-300;
-  }
-
-  main input:not([type="checkbox"], [type="radio"], [type="submit"]),
-  main textarea,
-  main select {
-    @apply block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 shadow-sm focus:border-brand-500 focus:ring-2 focus:ring-brand-500/30 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white;
-  }
-
-  main input[type="checkbox"],
-  main input[type="radio"] {
-    @apply size-4 accent-brand-600;
-  }
-
-  main button,
-  main input[type="submit"] {
-    @apply inline-flex w-fit cursor-pointer items-center justify-center rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600;
-  }
-
-  main td button,
-  main nav button {
-    @apply bg-red-600 px-3 py-1 text-xs hover:bg-red-500 focus-visible:outline-red-600;
-  }
-
-  main nav {
-    @apply flex flex-wrap items-center gap-4;
-  }
-
-  main section[role="alert"] {
-    @apply rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/50 dark:text-red-200;
-  }
-
-  main section[role="alert"] h2 {
-    @apply text-base text-red-900 dark:text-red-100;
-  }
-
-  main section[role="alert"] ul {
-    @apply mt-2 list-disc pl-5;
+  input[type="hidden"] {
+    display: none !important;
   }
 }
 "#
