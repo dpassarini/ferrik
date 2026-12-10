@@ -21,6 +21,8 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
             app_name: "blog_app".to_string(),
             db: DatabaseDriver::Sqlite,
             ferrik_path: None,
+            css: ferrik_cli::cli::CssFramework::Tailwind,
+            skip_tailwind: false,
             path: Some(dir.path().to_path_buf()),
         }),
     })
@@ -162,7 +164,11 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
     let report = inspect_project(&app_dir).expect("inspect failed");
     assert_eq!(report.manifest.models.len(), 3);
     assert_eq!(report.schema.tables.len(), 3);
-    assert!(report.manifest.mcp_tools.iter().any(|t| t.name == "create_post"));
+    assert!(report
+        .manifest
+        .mcp_tools
+        .iter()
+        .any(|t| t.name == "create_post"));
     assert!(check_route_consistency(&app_dir).unwrap().is_empty());
 
     ferrik_cli::execute(Cli {
@@ -181,8 +187,8 @@ fn scaffold_model_controller_db_check_and_test_end_to_end() {
     .unwrap();
 
     // Share target dir to keep repeated test runs fast
-    let shared_target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../target/e2e-generated");
+    let shared_target =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/e2e-generated");
     std::env::set_var("CARGO_TARGET_DIR", &shared_target);
 
     // 6. Run db migrate -> rollback -> migrate

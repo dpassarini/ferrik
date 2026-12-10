@@ -8,8 +8,11 @@ my_app/
 │   ├── manifest.json             # Registered routes, controllers, .ai actions & MCP tools
 │   └── schema.json               # Current DB schema snapshot (updated on db migrate)
 ├── config/
-│   ├── app.toml                  # Server port, environment, MCP & AI discovery flags
+│   ├── app.toml                  # Server port, environment, MCP & AI discovery flags, css strategy
 │   └── database.toml             # Pool settings and driver configs
+├── assets/
+│   └── tailwind/
+│       └── application.css       # Tailwind CSS entrypoint (omitted with --css plain)
 ├── migration/                    # Isolated SeaORM migration crate for fast incremental builds
 │   ├── Cargo.toml
 │   └── src/
@@ -17,7 +20,7 @@ my_app/
 │       ├── main.rs
 │       └── mYYYYMMDD_HHMMSS_*.rs
 ├── public/
-│   └── styles.css                # Minimal semantic/classless CSS
+│   └── styles.css                # Compiled Tailwind CSS (or classless CSS with --css plain)
 ├── storage/                      # Local SQLite database files
 ├── src/
 │   ├── main.rs                   # Entrypoint: config, DB pool, migrations, Axum server

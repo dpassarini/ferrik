@@ -89,15 +89,14 @@ pub fn generate(root: &Path, skip_tests: bool, force: bool) -> Result<GeneratedS
 
     // 4. Update .ferrik/schema.json
     let mut schema = load_schema(root)?;
-    let col = |name: &str, ty: &str, nullable: bool, pk: Option<bool>, fk: Option<&str>| {
-        SchemaColumn {
+    let col =
+        |name: &str, ty: &str, nullable: bool, pk: Option<bool>, fk: Option<&str>| SchemaColumn {
             name: name.to_string(),
             r#type: ty.to_string(),
             nullable,
             primary_key: pk,
             foreign_key: fk.map(str::to_string),
-        }
-    };
+        };
     let blobs_table = SchemaTable {
         name: "storage_blobs".to_string(),
         columns: vec![
@@ -409,6 +408,8 @@ mod tests {
                 app_name: "media_app".to_string(),
                 db: DatabaseDriver::Sqlite,
                 ferrik_path: None,
+                css: crate::cli::CssFramework::Tailwind,
+                skip_tailwind: false,
                 path: Some(dir.path().to_path_buf()),
             },
             true,

@@ -5,7 +5,11 @@ use std::path::PathBuf;
 
 /// Ferrik — AI-first, full-stack MVC web framework in Rust.
 #[derive(Debug, Parser)]
-#[command(name = "ferrik", version, about = "AI-first full-stack MVC web framework in Rust")]
+#[command(
+    name = "ferrik",
+    version,
+    about = "AI-first full-stack MVC web framework in Rust"
+)]
 pub struct Cli {
     /// Emit machine-readable JSON output without ANSI formatting.
     #[arg(long, global = true)]
@@ -38,6 +42,9 @@ pub enum Commands {
 
     /// Run the application test suite (with optional LLVM coverage).
     Test(TestArgs),
+
+    /// Build the application stylesheet (Tailwind CSS standalone CLI).
+    Css(CssArgs),
 
     /// Start the native Model Context Protocol (MCP) server.
     Mcp(McpArgs),
@@ -80,11 +87,41 @@ impl DatabaseDriver {
         match self {
             DatabaseDriver::Sqlite => "sqlite://storage/development.sqlite3?mode=rwc".to_string(),
             DatabaseDriver::Postgres => {
-                format!("postgres://postgres:postgres@127.0.0.1:5432/{}_dev", app_name)
+                format!(
+                    "postgres://postgres:postgres@127.0.0.1:5432/{}_dev",
+                    app_name
+                )
             }
             DatabaseDriver::Mysql => {
                 format!("mysql://root:root@127.0.0.1:3306/{}_dev", app_name)
             }
+        }
+    }
+}
+
+/// Supported CSS strategies for `ferrik new --css`.
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq, Default)]
+pub enum CssFramework {
+    /// Tailwind CSS v4 compiled by the standalone CLI into `public/styles.css` (default).
+    #[default]
+    Tailwind,
+    /// Minimal hand-written semantic/classless CSS (no build step).
+    Plain,
+}
+
+impl CssFramework {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CssFramework::Tailwind => "tailwind",
+            CssFramework::Plain => "plain",
+        }
+    }
+
+    /// Parses the `css` value from `config/app.toml` (unknown or missing values fall back to `Plain`).
+    pub fn from_config_value(value: Option<&str>) -> Self {
+        match value.map(|v| v.trim().to_ascii_lowercase()) {
+            Some(v) if v == "tailwind" => CssFramework::Tailwind,
+            _ => CssFramework::Plain,
         }
     }
 }
@@ -98,6 +135,14 @@ pub struct NewArgs {
     #[arg(long, value_enum, default_value_t = DatabaseDriver::Sqlite)]
     pub db: DatabaseDriver,
 
+    /// CSS strategy: `tailwind` (default, Tailwind CSS v4) or `plain` (classless CSS, no build step).
+    #[arg(long, value_enum, default_value_t = CssFramework::Tailwind)]
+    pub css: CssFramework,
+
+    /// Shortcut for `--css plain`: generate the application without Tailwind CSS.
+    #[arg(long, conflicts_with = "css")]
+    pub skip_tailwind: bool,
+
     /// Optional local path to `ferrik-core` (for local development).
     #[arg(long)]
     pub ferrik_path: Option<PathBuf>,
@@ -105,6 +150,17 @@ pub struct NewArgs {
     /// Parent directory where the application directory will be created (defaults to current directory).
     #[arg(long)]
     pub path: Option<PathBuf>,
+}
+
+impl NewArgs {
+    /// Resolves the effective CSS strategy (honoring `--skip-tailwind`).
+    pub fn css_framework(&self) -> CssFramework {
+        if self.skip_tailwind {
+            CssFramework::Plain
+        } else {
+            self.css
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -116,6 +172,55 @@ pub struct ServeArgs {
     /// Host interface to bind the HTTP server to.
     #[arg(long, default_value = "127.0.0.1")]
     pub host: String,
+
+    /// Do not start the Tailwind CSS watcher alongside the server.
+    #[arg(long)]
+    pub skip_css: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct CssArgs {
+    #[command(subcommand)]
+    pub action: CssCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CssCommand {
+    /// Compile `assets/tailwind/application.css` into `public/styles.css`.
+    Build(CssBuildArgs),
+
+    /// Download the Tailwind CSS standalone CLI into `.ferrik/bin/tailwindcss`.
+    Install(CssInstallArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CssBuildArgs {
+    /// Rebuild automatically whenever templates or the input stylesheet change.
+    #[arg(long)]
+    pub watch: bool,
+
+    /// Minify the generated stylesheet (recommended for production).
+    #[arg(long)]
+    pub minify: bool,
+
+    /// Target Ferrik project directory (defaults to current working directory).
+    #[arg(long)]
+    pub project_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct CssInstallArgs {
+    /// Tailwind CSS release tag (e.g. `v4.1.0`); defaults to the latest release.
+    #[arg(long)]
+    pub version: Option<String>,
+
+    /// Re-download and overwrite an existing `.ferrik/bin/tailwindcss` binary.
+    #[arg(long)]
+    pub force: bool,
+
+    /// Target Ferrik project directory (defaults to current working directory).
+    #[arg(long)]
+    pub project_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]

@@ -15,6 +15,8 @@ fn generated_app_compiles_and_passes_home_tests() {
             app_name: "hello_ferrik".to_string(),
             db: DatabaseDriver::Sqlite,
             ferrik_path: None,
+            css: ferrik_cli::cli::CssFramework::Tailwind,
+            skip_tailwind: false,
             path: Some(dir.path().to_path_buf()),
         }),
     })
@@ -24,8 +26,8 @@ fn generated_app_compiles_and_passes_home_tests() {
     assert!(app_dir.join("Cargo.toml").exists());
 
     // Share target dir inside workspace target to speed up repeated test runs.
-    let shared_target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../target/e2e-generated");
+    let shared_target =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/e2e-generated");
 
     let output = Command::new("cargo")
         .arg("test")
@@ -47,7 +49,12 @@ fn generates_postgres_and_mysql_configs() {
     let dir = tempdir().unwrap();
 
     for (name, driver, expected_feature, expected_prefix) in [
-        ("pg_app", DatabaseDriver::Postgres, "db-postgres", "postgres://"),
+        (
+            "pg_app",
+            DatabaseDriver::Postgres,
+            "db-postgres",
+            "postgres://",
+        ),
         ("my_app", DatabaseDriver::Mysql, "db-mysql", "mysql://"),
     ] {
         ferrik_cli::execute(Cli {
@@ -56,6 +63,8 @@ fn generates_postgres_and_mysql_configs() {
                 app_name: name.to_string(),
                 db: driver,
                 ferrik_path: None,
+                css: ferrik_cli::cli::CssFramework::Tailwind,
+                skip_tailwind: false,
                 path: Some(dir.path().to_path_buf()),
             }),
         })

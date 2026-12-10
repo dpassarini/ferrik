@@ -22,6 +22,8 @@ fn agent_auth_keys_and_mcp_server_end_to_end() {
             app_name: "secure_app".to_string(),
             db: DatabaseDriver::Sqlite,
             ferrik_path: None,
+            css: ferrik_cli::cli::CssFramework::Tailwind,
+            skip_tailwind: false,
             path: Some(dir.path().to_path_buf()),
         }),
     })
@@ -71,8 +73,8 @@ fn agent_auth_keys_and_mcp_server_end_to_end() {
     })
     .is_err());
 
-    let shared_target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../target/e2e-generated");
+    let shared_target =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/e2e-generated");
     std::env::set_var("CARGO_TARGET_DIR", &shared_target);
 
     // 4. Apply migrations (creates posts + agent_keys tables)
@@ -153,7 +155,10 @@ fn agent_auth_keys_and_mcp_server_end_to_end() {
     let tools: Value = serde_json::from_str(&lines[1]).unwrap();
     let tool_arr = tools["result"]["tools"].as_array().unwrap();
     assert!(tool_arr.iter().any(|t| t["name"] == "create_post"));
-    let delete_tool = tool_arr.iter().find(|t| t["name"] == "delete_post").unwrap();
+    let delete_tool = tool_arr
+        .iter()
+        .find(|t| t["name"] == "delete_post")
+        .unwrap();
     assert!(delete_tool["inputSchema"]["properties"].get("id").is_some());
 
     // 7. Add live HTTP MCP `tools/call` + scope + traversal + Origin test against scaffolded Post controller

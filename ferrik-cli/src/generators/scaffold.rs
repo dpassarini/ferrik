@@ -4,6 +4,8 @@ use anyhow::{bail, Result};
 use std::fs;
 use std::path::Path;
 
+use crate::cli::CssFramework;
+use crate::commands::css::project_css_framework;
 use crate::generators::fields::{pluralize, to_pascal_case, to_snake_case, FieldSpec, FieldType};
 use crate::generators::metadata::{
     ensure_route_import, inject_before_marker, register_mod, register_test_mod,
@@ -64,16 +66,23 @@ pub fn generate(
     register_mod(&root.join("src/views/mod.rs"), &plural)?;
     files_modified.push("src/views/mod.rs".to_string());
 
-    // 3. Generate semantic HTML5 Askama templates
+    // 3. Generate Askama templates (Tailwind-styled or plain semantic HTML5)
+    let css = project_css_framework(root);
     let tmpl_dir = root.join(format!("templates/{}", plural));
     fs::create_dir_all(&tmpl_dir)?;
 
     let template_files = [
-        ("index.html", render_index_html(&plural, &plural_pascal, fields)),
-        ("show.html", render_show_html(&singular, &plural, &model_name, fields)),
-        ("new.html", render_new_html(&plural, &model_name)),
-        ("edit.html", render_edit_html(&plural, &model_name)),
-        ("_form.html", render_form_html(fields)),
+        (
+            "index.html",
+            render_index_html(&plural, &plural_pascal, fields, css),
+        ),
+        (
+            "show.html",
+            render_show_html(&singular, &plural, &model_name, fields, css),
+        ),
+        ("new.html", render_new_html(&plural, &model_name, css)),
+        ("edit.html", render_edit_html(&plural, &model_name, css)),
+        ("_form.html", render_form_html(fields, css)),
     ];
     for (filename, content) in template_files {
         let rel = format!("templates/{}/{}", plural, filename);
@@ -380,7 +389,15 @@ pub struct EditTemplate {{
     )
 }
 
-fn render_index_html(plural: &str, plural_pascal: &str, fields: &[FieldSpec]) -> String {
+fn render_index_html(
+    plural: &str,
+    plural_pascal: &str,
+    fields: &[FieldSpec],
+    css: CssFramework,
+) -> String {
+    if css == CssFramework::Tailwind {
+        return render_index_tailwind_html(plural, plural_pascal, fields);
+    }
     let headers: String = fields
         .iter()
         .map(|f| format!("        <th>{}</th>\n", f.label()))
@@ -437,12 +454,94 @@ fn render_index_html(plural: &str, plural_pascal: &str, fields: &[FieldSpec]) ->
     )
 }
 
+fn render_index_tailwind_html(plural: &str, plural_pascal: &str, fields: &[FieldSpec]) -> String {
+    let headers: String = fields
+        .iter()
+        .map(|f| {
+            format!(
+                "        <th scope=\"col\" class=\"px-4 py-3 text-left text-xs font-semibold tracking-wider text-slate-600 uppercase dark:text-slate-300\">{}</th>\n",
+                f.label()
+            )
+        })
+        .collect();
+    let cells: String = fields
+        .iter()
+        .map(|f| {
+            format!(
+                "        <td class=\"px-4 py-3 text-sm text-slate-700 dark:text-slate-200\">{{{{ item.{} }}}}</td>\n",
+                f.column_name
+            )
+        })
+        .collect();
+
+    format!(
+        r#"{{% extends "layouts/application.html" %}}
+
+{{% block title %}}{plural_pascal} — Ferrik{{% endblock %}}
+
+{{% block content %}}
+<section class="space-y-6">
+  <header class="flex flex-wrap items-center justify-between gap-4">
+    <h1 class="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">{plural_pascal}</h1>
+    <a href="/{plural}/new" class="inline-flex items-center rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white no-underline shadow-sm transition-colors hover:bg-brand-500">New {singular_title}</a>
+  </header>
+
+  {{% if items.is_empty() %}}
+  <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-700 dark:bg-slate-900">
+    <p class="text-sm text-slate-600 dark:text-slate-400">No {plural} found yet.</p>
+    <p class="mt-4">
+      <a href="/{plural}/new" class="inline-flex items-center rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white no-underline shadow-sm transition-colors hover:bg-brand-500">Create your first {singular_title}</a>
+    </p>
+  </div>
+  {{% else %}}
+  <div class="overflow-x-auto rounded-xl bg-white shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
+    <table class="min-w-full divide-y divide-slate-200 dark:divide-slate-800">
+      <thead class="bg-slate-50 dark:bg-slate-800/60">
+        <tr>
+          <th scope="col" class="px-4 py-3 text-left text-xs font-semibold tracking-wider text-slate-600 uppercase dark:text-slate-300">ID</th>
+{headers}          <th scope="col" class="px-4 py-3 text-right text-xs font-semibold tracking-wider text-slate-600 uppercase dark:text-slate-300">Actions</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+        {{% for item in items %}}
+        <tr class="transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40">
+          <td class="px-4 py-3 font-mono text-sm text-slate-500 dark:text-slate-400">{{{{ item.id }}}}</td>
+{cells}          <td class="px-4 py-3 text-right text-sm whitespace-nowrap">
+            <div class="inline-flex items-center gap-3">
+              <a href="/{plural}/{{{{ item.id }}}}" class="font-medium text-brand-600 hover:underline dark:text-brand-400">Show</a>
+              <a href="/{plural}/{{{{ item.id }}}}/edit" class="font-medium text-slate-700 hover:underline dark:text-slate-300">Edit</a>
+              <form method="post" action="/{plural}/{{{{ item.id }}}}/delete" class="inline">
+                <button type="submit" class="inline-flex cursor-pointer items-center rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-red-500">Delete</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {{% endfor %}}
+      </tbody>
+    </table>
+  </div>
+  {{% endif %}}
+</section>
+{{% endblock %}}
+"#,
+        plural = plural,
+        plural_pascal = plural_pascal,
+        singular_title = plural_pascal.trim_end_matches('s'),
+        headers = headers,
+        cells = cells,
+    )
+}
+
 fn render_show_html(
     singular: &str,
     plural: &str,
     model_name: &str,
     fields: &[FieldSpec],
+    css: CssFramework,
 ) -> String {
+    if css == CssFramework::Tailwind {
+        return render_show_tailwind_html(singular, plural, model_name, fields);
+    }
     let rows: String = fields
         .iter()
         .map(|f| {
@@ -484,7 +583,83 @@ fn render_show_html(
     )
 }
 
-fn render_new_html(plural: &str, model_name: &str) -> String {
+fn render_show_tailwind_html(
+    singular: &str,
+    plural: &str,
+    model_name: &str,
+    fields: &[FieldSpec],
+) -> String {
+    let rows: String = fields
+        .iter()
+        .map(|f| {
+            format!(
+                "      <div class=\"grid gap-1 px-6 py-4 sm:grid-cols-3 sm:gap-4\">\n        <dt class=\"text-sm font-medium text-slate-500 dark:text-slate-400\">{}</dt>\n        <dd class=\"text-sm text-slate-900 sm:col-span-2 dark:text-white\">{{{{ item.{} }}}}</dd>\n      </div>\n",
+                f.label(),
+                f.column_name
+            )
+        })
+        .collect();
+
+    format!(
+        r#"{{% extends "layouts/application.html" %}}
+
+{{% block title %}}{model_name} #{{{{ item.id }}}} — Ferrik{{% endblock %}}
+
+{{% block content %}}
+<article class="max-w-3xl space-y-6">
+  <header class="flex flex-wrap items-center justify-between gap-4">
+    <h1 class="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">{model_name} #{{{{ item.id }}}}</h1>
+    <nav aria-label="{singular} actions" class="flex flex-wrap items-center gap-3">
+      <a href="/{plural}" class="inline-flex items-center rounded-md bg-white px-3.5 py-2 text-sm font-medium text-slate-700 no-underline shadow-sm ring-1 ring-slate-300 transition-colors hover:bg-slate-50 dark:bg-slate-900 dark:text-slate-200 dark:ring-slate-700 dark:hover:bg-slate-800">Back to {plural}</a>
+      <a href="/{plural}/{{{{ item.id }}}}/edit" class="inline-flex items-center rounded-md bg-brand-600 px-3.5 py-2 text-sm font-semibold text-white no-underline shadow-sm transition-colors hover:bg-brand-500">Edit</a>
+      <form method="post" action="/{plural}/{{{{ item.id }}}}/delete" class="inline">
+        <button type="submit" class="inline-flex cursor-pointer items-center rounded-md bg-red-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-red-500">Delete</button>
+      </form>
+    </nav>
+  </header>
+
+  <div class="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
+    <dl class="divide-y divide-slate-100 dark:divide-slate-800">
+      <div class="grid gap-1 px-6 py-4 sm:grid-cols-3 sm:gap-4">
+        <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">ID</dt>
+        <dd class="font-mono text-sm text-slate-900 sm:col-span-2 dark:text-white">{{{{ item.id }}}}</dd>
+      </div>
+{rows}    </dl>
+  </div>
+</article>
+{{% endblock %}}
+"#,
+        model_name = model_name,
+        singular = singular,
+        plural = plural,
+        rows = rows,
+    )
+}
+
+fn render_new_html(plural: &str, model_name: &str, css: CssFramework) -> String {
+    if css == CssFramework::Tailwind {
+        return format!(
+            r#"{{% extends "layouts/application.html" %}}
+
+{{% block title %}}New {model_name} — Ferrik{{% endblock %}}
+
+{{% block content %}}
+<article class="max-w-2xl space-y-6">
+  <h1 class="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">New {model_name}</h1>
+  <form method="post" action="/{plural}" class="space-y-5 rounded-xl bg-white p-6 shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
+    {{% include "{plural}/_form.html" %}}
+    <div class="flex flex-wrap items-center gap-4 pt-2">
+      <button type="submit" class="inline-flex cursor-pointer items-center rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-500">Create {model_name}</button>
+      <a href="/{plural}" class="text-sm font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white">Back to {plural}</a>
+    </div>
+  </form>
+</article>
+{{% endblock %}}
+"#,
+            plural = plural,
+            model_name = model_name,
+        );
+    }
     format!(
         r#"{{% extends "layouts/application.html" %}}
 
@@ -506,7 +681,31 @@ fn render_new_html(plural: &str, model_name: &str) -> String {
     )
 }
 
-fn render_edit_html(plural: &str, model_name: &str) -> String {
+fn render_edit_html(plural: &str, model_name: &str, css: CssFramework) -> String {
+    if css == CssFramework::Tailwind {
+        return format!(
+            r#"{{% extends "layouts/application.html" %}}
+
+{{% block title %}}Edit {model_name} #{{{{ id }}}} — Ferrik{{% endblock %}}
+
+{{% block content %}}
+<article class="max-w-2xl space-y-6">
+  <h1 class="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">Edit {model_name} #{{{{ id }}}}</h1>
+  <form method="post" action="/{plural}/{{{{ id }}}}" class="space-y-5 rounded-xl bg-white p-6 shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
+    {{% include "{plural}/_form.html" %}}
+    <div class="flex flex-wrap items-center gap-4 pt-2">
+      <button type="submit" class="inline-flex cursor-pointer items-center rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-500">Update {model_name}</button>
+      <a href="/{plural}/{{{{ id }}}}" class="text-sm font-medium text-brand-600 hover:underline dark:text-brand-400">Show</a>
+      <a href="/{plural}" class="text-sm font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white">Back to {plural}</a>
+    </div>
+  </form>
+</article>
+{{% endblock %}}
+"#,
+            plural = plural,
+            model_name = model_name,
+        );
+    }
     format!(
         r#"{{% extends "layouts/application.html" %}}
 
@@ -528,7 +727,10 @@ fn render_edit_html(plural: &str, model_name: &str) -> String {
     )
 }
 
-fn render_form_html(fields: &[FieldSpec]) -> String {
+fn render_form_html(fields: &[FieldSpec], css: CssFramework) -> String {
+    if css == CssFramework::Tailwind {
+        return render_form_tailwind_html(fields);
+    }
     let mut inputs = String::from("{% include \"shared/_errors.html\" %}\n");
     for f in fields {
         let col = &f.column_name;
@@ -558,6 +760,52 @@ fn render_form_html(fields: &[FieldSpec]) -> String {
         };
         inputs.push_str(&format!(
             "<label for=\"{col}\">{label}\n  {control}\n</label>\n",
+            col = col,
+            label = label,
+            control = control,
+        ));
+    }
+    inputs
+}
+
+fn render_form_tailwind_html(fields: &[FieldSpec]) -> String {
+    const INPUT_CLASS: &str = "block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-brand-500 focus:ring-2 focus:ring-brand-500/30 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white";
+
+    let mut inputs = String::from("{% include \"shared/_errors.html\" %}\n");
+    for f in fields {
+        let col = &f.column_name;
+        let label = f.label();
+        if matches!(f.field_type, FieldType::Bool) {
+            inputs.push_str(&format!(
+                "<label for=\"{col}\" class=\"flex items-center gap-2.5 text-sm font-medium text-slate-700 dark:text-slate-300\">\n  <input id=\"{col}\" name=\"{col}\" type=\"checkbox\" value=\"true\"{{% if form.{col} %}} checked{{% endif %}} class=\"size-4 rounded border-slate-300 accent-brand-600\">\n  <span>{label}</span>\n</label>\n",
+                col = col,
+                label = label,
+            ));
+            continue;
+        }
+        let control = match f.field_type {
+            FieldType::String => format!(
+                "<input id=\"{col}\" name=\"{col}\" type=\"text\" value=\"{{{{ form.{col} }}}}\" required class=\"{INPUT_CLASS}\">"
+            ),
+            FieldType::Text => format!(
+                "<textarea id=\"{col}\" name=\"{col}\" rows=\"5\" required class=\"{INPUT_CLASS}\">{{{{ form.{col} }}}}</textarea>"
+            ),
+            FieldType::Int | FieldType::BigInt => format!(
+                "<input id=\"{col}\" name=\"{col}\" type=\"number\" value=\"{{{{ form.{col} }}}}\" required class=\"{INPUT_CLASS}\">"
+            ),
+            FieldType::Decimal => format!(
+                "<input id=\"{col}\" name=\"{col}\" type=\"number\" step=\"any\" value=\"{{{{ form.{col} }}}}\" required class=\"{INPUT_CLASS}\">"
+            ),
+            FieldType::DateTime => format!(
+                "<input id=\"{col}\" name=\"{col}\" type=\"datetime-local\" value=\"{{{{ form.{col} }}}}\" required class=\"{INPUT_CLASS}\">"
+            ),
+            FieldType::References => format!(
+                "<select id=\"{col}\" name=\"{col}\" class=\"{INPUT_CLASS}\"><option value=\"{{{{ form.{col} }}}}\">{{{{ form.{col} }}}}</option></select>"
+            ),
+            FieldType::Bool => unreachable!(),
+        };
+        inputs.push_str(&format!(
+            "<div class=\"space-y-1.5\">\n  <label for=\"{col}\" class=\"block text-sm font-medium text-slate-700 dark:text-slate-300\">{label}</label>\n  {control}\n</div>\n",
             col = col,
             label = label,
             control = control,
@@ -1140,4 +1388,66 @@ async fn {plural}_full_crud_across_json_html_and_ai() {{
         create_form_fields = create_form_fields,
         validation_block = validation_block,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{DatabaseDriver, NewArgs};
+    use crate::commands::new;
+    use crate::generators::fields::parse_fields;
+    use tempfile::tempdir;
+
+    fn scaffold_project(name: &str, css: CssFramework) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempdir().unwrap();
+        new::run(
+            NewArgs {
+                app_name: name.to_string(),
+                db: DatabaseDriver::Sqlite,
+                css,
+                skip_tailwind: false,
+                ferrik_path: None,
+                path: Some(dir.path().to_path_buf()),
+            },
+            true,
+        )
+        .unwrap();
+        let root = dir.path().join(name);
+        let fields = parse_fields(&[
+            "title:string".to_string(),
+            "body:text".to_string(),
+            "published:bool".to_string(),
+        ])
+        .unwrap();
+        generate(&root, "Post", &fields, false, true, false).unwrap();
+        (dir, root)
+    }
+
+    #[test]
+    fn generates_tailwind_styled_views_for_tailwind_projects() {
+        let (_dir, root) = scaffold_project("tw_blog", CssFramework::Tailwind);
+        for file in ["index.html", "show.html", "new.html", "edit.html", "_form.html"] {
+            let html = fs::read_to_string(root.join("templates/posts").join(file)).unwrap();
+            assert!(html.contains("class=\""), "{} should contain Tailwind classes", file);
+            assert!(!html.contains("<script"), "{} must stay Zero-JS", file);
+        }
+        let form = fs::read_to_string(root.join("templates/posts/_form.html")).unwrap();
+        assert!(form.contains("bg-white"));
+        assert!(form.contains("accent-brand-600"));
+        let show = fs::read_to_string(root.join("templates/posts/show.html")).unwrap();
+        assert!(show.contains("<dl "));
+    }
+
+    #[test]
+    fn generates_classless_semantic_views_for_plain_projects() {
+        let (_dir, root) = scaffold_project("plain_blog", CssFramework::Plain);
+        for file in ["index.html", "show.html", "new.html", "edit.html", "_form.html"] {
+            let html = fs::read_to_string(root.join("templates/posts").join(file)).unwrap();
+            assert!(
+                !html.contains("class=\""),
+                "{} should remain classless in plain CSS projects",
+                file
+            );
+        }
+    }
 }

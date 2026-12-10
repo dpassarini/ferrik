@@ -36,7 +36,7 @@ Ferrik v0.1.0 running in development mode
 
 ## Core Architecture
 
-1. **Single-Handler, Triple-Representation (`ActionResponse<T>`):** Every controller action runs domain logic once and renders **HTML** (compile-time checked Askama templates, Zero-JS), **JSON**, or **AI-Native Markdown** (`.ai` / `/ai/*` with YAML frontmatter, compact tables, and JSON Schema action affordances).
+1. **Single-Handler, Triple-Representation (`ActionResponse<T>`):** Every controller action runs domain logic once and renders **HTML** (compile-time checked Askama templates, Zero-JS, styled with Tailwind CSS by default), **JSON**, or **AI-Native Markdown** (`.ai` / `/ai/*` with YAML frontmatter, compact tables, and JSON Schema action affordances).
 2. **Multi-Database Persistence (SeaORM):** Zero-config SQLite by default, switchable to PostgreSQL or MySQL via `DATABASE_URL` and Cargo feature flags (`db-sqlite`, `db-postgres`, `db-mysql`), with dialect-agnostic Rust migrations and automatic `.ferrik/schema.json` introspection.
 3. **Deterministic AI Operability:** Every CLI command supports `--json`, maintains `.ferrik/manifest.json` and `.ferrik/schema.json`, serves `/.well-known/ferrik-agent.json`, and embeds a native **MCP (Model Context Protocol)** server (`stdio` and `/mcp`).
 4. **Test-First by Default:** Ships with `ferrik::testing::TestApp` (in-memory SQLite per test) and auto-generates test suites for `new`, `model`, `controller`, `scaffold`, and `agent_auth`.
@@ -47,8 +47,12 @@ All commands accept `--json` for structured, machine-readable output without ANS
 
 ```bash
 # Project creation & development server
-ferrik new <app_name> [--db sqlite|postgres|mysql] [--json]
-ferrik serve [--port 3000] [--host 127.0.0.1]
+ferrik new <app_name> [--db sqlite|postgres|mysql] [--css tailwind|plain] [--skip-tailwind] [--json]
+ferrik serve [--port 3000] [--host 127.0.0.1] [--skip-css]
+
+# Stylesheets (Tailwind CSS v4 standalone CLI)
+ferrik css install [--version <tag>] [--force] [--json]
+ferrik css build [--watch] [--minify] [--json]
 
 # Code generators (alias: `ferrik g`)
 ferrik generate scaffold <ModelName> <field:type...> [--protected] [--skip-tests] [--force] [--json]
@@ -80,10 +84,13 @@ my_app/
 │   ├── manifest.json             # Registered routes, controllers, .ai actions & MCP tools
 │   └── schema.json               # Current DB schema snapshot (updated on db migrate)
 ├── config/
-│   ├── app.toml                  # Server port, environment, MCP & AI discovery flags
+│   ├── app.toml                  # Server port, environment, MCP & AI discovery flags, css strategy
 │   ├── cache.toml                # Cache stores (memory_store, memcached, redis)
 │   ├── database.toml             # Pool settings and driver configs
 │   └── storage.toml              # ActiveStorage-inspired adapters (local, s3)
+├── assets/
+│   └── tailwind/
+│       └── application.css       # Tailwind CSS entrypoint (omitted with --css plain)
 ├── migration/                    # Isolated SeaORM migration crate for fast incremental builds
 │   ├── Cargo.toml
 │   └── src/
@@ -91,7 +98,7 @@ my_app/
 │       ├── main.rs
 │       └── mYYYYMMDD_HHMMSS_*.rs
 ├── public/
-│   └── styles.css                # Minimal semantic/classless CSS
+│   └── styles.css                # Compiled Tailwind CSS (or classless CSS with --css plain)
 ├── storage/                      # Local SQLite database files
 ├── src/
 │   ├── main.rs                   # Entrypoint: config, DB pool, migrations, Axum server
@@ -139,6 +146,7 @@ my_app/
 - [Native MCP Server & Agent Authentication](docs/mcp-and-agent-auth.md)
 - [File Storage (Local & S3)](docs/storage.md)
 - [Caching (MemoryStore, Memcached & Redis)](docs/cache.md)
+- [Styling (Tailwind CSS & Plain CSS)](docs/css.md)
 - [Testing Framework & Coverage](docs/testing.md)
 
 ## License

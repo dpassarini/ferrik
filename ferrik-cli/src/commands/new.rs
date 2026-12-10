@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::cli::NewArgs;
+use crate::cli::{CssFramework, NewArgs};
 use crate::templates::{self, NewAppContext};
 
 #[derive(Debug, Serialize)]
@@ -15,6 +15,7 @@ struct NewOutput {
     app_name: String,
     path: String,
     database: &'static str,
+    css: &'static str,
     files_created: Vec<String>,
 }
 
@@ -64,6 +65,7 @@ pub fn resolve_ferrik_core_path(explicit: Option<&Path>) -> Option<PathBuf> {
 /// Executes `ferrik new`.
 pub fn run(args: NewArgs, json_output: bool) -> Result<()> {
     validate_app_name(&args.app_name)?;
+    let css = args.css_framework();
 
     let parent = match args.path {
         Some(p) => p,
@@ -75,25 +77,39 @@ pub fn run(args: NewArgs, json_output: bool) -> Result<()> {
     }
 
     let ferrik_core_path = resolve_ferrik_core_path(args.ferrik_path.as_deref());
-    let ctx = NewAppContext::new(args.app_name.clone(), args.db, ferrik_core_path.as_deref());
+    let ctx = NewAppContext::with_css(
+        args.app_name.clone(),
+        args.db,
+        css,
+        ferrik_core_path.as_deref(),
+    );
 
-    let files: Vec<(&str, String)> = vec![
-        (".ferrik/manifest.json", templates::ferrik_manifest_json(&ctx)),
+    let mut files: Vec<(&str, String)> = vec![
+        (
+            ".ferrik/manifest.json",
+            templates::ferrik_manifest_json(&ctx),
+        ),
         (".ferrik/schema.json", templates::ferrik_schema_json(&ctx)),
         ("config/app.toml", templates::app_toml(&ctx)),
         ("config/database.toml", templates::database_toml(&ctx)),
         ("config/storage.toml", templates::storage_toml()),
         ("config/cache.toml", templates::cache_toml(&ctx)),
-        ("migration/Cargo.toml", templates::migration_cargo_toml(&ctx)),
+        (
+            "migration/Cargo.toml",
+            templates::migration_cargo_toml(&ctx),
+        ),
         ("migration/src/lib.rs", templates::migration_lib_rs()),
         ("migration/src/main.rs", templates::migration_main_rs()),
-        ("public/styles.css", templates::styles_css()),
+        ("public/styles.css", templates::public_styles_css(&ctx)),
         ("storage/.gitkeep", String::new()),
         ("src/main.rs", templates::src_main_rs(&ctx)),
         ("src/lib.rs", templates::src_lib_rs()),
         ("src/routes.rs", templates::src_routes_rs()),
         ("src/errors.rs", templates::src_errors_rs()),
-        ("src/controllers/mod.rs", templates::src_controllers_mod_rs()),
+        (
+            "src/controllers/mod.rs",
+            templates::src_controllers_mod_rs(),
+        ),
         (
             "src/controllers/home_controller.rs",
             templates::src_controllers_home_rs(),
@@ -103,15 +119,15 @@ pub fn run(args: NewArgs, json_output: bool) -> Result<()> {
         ("src/views/home.rs", templates::src_views_home_rs()),
         (
             "templates/layouts/application.html",
-            templates::template_layout_application_html(),
+            templates::layout_application_html(&ctx),
         ),
         (
             "templates/shared/_errors.html",
-            templates::template_shared_errors_html(),
+            templates::shared_errors_html(&ctx),
         ),
         (
             "templates/home/index.html",
-            templates::template_home_index_html(),
+            templates::home_index_html(&ctx),
         ),
         ("tests/home_test.rs", templates::tests_home_test_rs(&ctx)),
         (".env", templates::env_file(&ctx)),
@@ -120,6 +136,13 @@ pub fn run(args: NewArgs, json_output: bool) -> Result<()> {
         ("Cargo.toml", templates::cargo_toml(&ctx)),
         ("README.md", templates::readme_md(&ctx)),
     ];
+
+    if css == CssFramework::Tailwind {
+        files.push((
+            crate::commands::css::TAILWIND_INPUT,
+            templates::tailwind_application_css(),
+        ));
+    }
 
     let mut created = Vec::with_capacity(files.len());
     for (rel_path, content) in files {
@@ -140,18 +163,24 @@ pub fn run(args: NewArgs, json_output: bool) -> Result<()> {
             app_name: args.app_name,
             path: root.display().to_string(),
             database: args.db.as_str(),
+            css: css.as_str(),
             files_created: created,
         };
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         println!(
-            "Created Ferrik application '{}' ({}) at {}",
+            "Created Ferrik application '{}' ({}, css: {}) at {}",
             args.app_name,
             args.db.as_str(),
+            css.as_str(),
             root.display()
         );
         println!("\nNext steps:");
         println!("  cd {}", args.app_name);
+        if css == CssFramework::Tailwind {
+            println!("  ferrik css install # download Tailwind CSS standalone CLI into .ferrik/bin/");
+            println!("  ferrik css build   # compile Tailwind CSS (also runs automatically with `ferrik serve`)");
+        }
         println!("  ferrik serve");
     }
 
@@ -161,7 +190,7 @@ pub fn run(args: NewArgs, json_output: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::DatabaseDriver;
+    use crate::cli::{CssFramework, DatabaseDriver};
     use tempfile::tempdir;
 
     #[test]
@@ -180,6 +209,8 @@ mod tests {
             app_name: "demo_app".to_string(),
             db: DatabaseDriver::Sqlite,
             ferrik_path: None,
+            css: crate::cli::CssFramework::Tailwind,
+            skip_tailwind: false,
             path: Some(dir.path().to_path_buf()),
         };
 
@@ -215,8 +246,118 @@ mod tests {
             app_name: "demo_app".to_string(),
             db: DatabaseDriver::Postgres,
             ferrik_path: None,
+            css: crate::cli::CssFramework::Tailwind,
+            skip_tailwind: false,
             path: Some(dir.path().to_path_buf()),
         };
         assert!(run(dup, false).is_err());
+    }
+
+    fn new_args(name: &str, dir: &Path, css: CssFramework, skip_tailwind: bool) -> NewArgs {
+        NewArgs {
+            app_name: name.to_string(),
+            db: DatabaseDriver::Sqlite,
+            ferrik_path: None,
+            css,
+            skip_tailwind,
+            path: Some(dir.to_path_buf()),
+        }
+    }
+
+    #[test]
+    fn tailwind_is_the_default_css_strategy() {
+        let dir = tempdir().unwrap();
+        run(
+            new_args("tw_app", dir.path(), CssFramework::default(), false),
+            true,
+        )
+        .unwrap();
+
+        let root = dir.path().join("tw_app");
+        let input = fs::read_to_string(root.join(crate::commands::css::TAILWIND_INPUT)).unwrap();
+        assert!(input.contains("@import \"tailwindcss\""));
+        assert!(input.contains("@source \"../../templates\""));
+
+        let app_toml = fs::read_to_string(root.join("config/app.toml")).unwrap();
+        assert!(app_toml.contains("css = \"tailwind\""));
+        assert_eq!(
+            crate::commands::css::project_css_framework(&root),
+            CssFramework::Tailwind
+        );
+
+        let layout = fs::read_to_string(root.join("templates/layouts/application.html")).unwrap();
+        assert!(layout.contains("class=\"flex min-h-full flex-col\""));
+        assert!(layout.contains("href=\"/public/styles.css\""));
+        assert!(!layout.contains("<script"), "layout must stay Zero-JS");
+
+        let home = fs::read_to_string(root.join("templates/home/index.html")).unwrap();
+        assert!(home.contains("Welcome to {{ app_name }}"));
+
+        let styles = fs::read_to_string(root.join("public/styles.css")).unwrap();
+        assert!(styles.contains("ferrik css build"));
+
+        let readme = fs::read_to_string(root.join("README.md")).unwrap();
+        assert!(readme.contains("Tailwind CSS"));
+        let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
+        assert!(gitignore.contains(".ferrik/bin/"));
+    }
+
+    #[test]
+    fn plain_css_strategy_skips_tailwind() {
+        let dir = tempdir().unwrap();
+        for (name, css, skip) in [
+            ("plain_app", CssFramework::Plain, false),
+            ("skip_app", CssFramework::Tailwind, true),
+        ] {
+            run(new_args(name, dir.path(), css, skip), false).unwrap();
+
+            let root = dir.path().join(name);
+            assert!(!root.join("assets").exists());
+            let app_toml = fs::read_to_string(root.join("config/app.toml")).unwrap();
+            assert!(app_toml.contains("css = \"plain\""));
+            assert_eq!(
+                crate::commands::css::project_css_framework(&root),
+                CssFramework::Plain
+            );
+            let layout =
+                fs::read_to_string(root.join("templates/layouts/application.html")).unwrap();
+            assert!(!layout.contains("class="));
+            let styles = fs::read_to_string(root.join("public/styles.css")).unwrap();
+            assert!(styles.starts_with("/* Minimal semantic CSS"));
+        }
+    }
+
+    #[test]
+    fn skip_tailwind_flag_parses_and_conflicts_with_css() {
+        use crate::cli::{Cli, Commands};
+        use clap::Parser;
+
+        let cli = Cli::try_parse_from(["ferrik", "new", "demo"]).unwrap();
+        let Commands::New(args) = cli.command else {
+            panic!("expected new")
+        };
+        assert_eq!(args.css_framework(), CssFramework::Tailwind);
+
+        let cli = Cli::try_parse_from(["ferrik", "new", "demo", "--skip-tailwind"]).unwrap();
+        let Commands::New(args) = cli.command else {
+            panic!("expected new")
+        };
+        assert_eq!(args.css_framework(), CssFramework::Plain);
+
+        let cli = Cli::try_parse_from(["ferrik", "new", "demo", "--css", "plain"]).unwrap();
+        let Commands::New(args) = cli.command else {
+            panic!("expected new")
+        };
+        assert_eq!(args.css_framework(), CssFramework::Plain);
+
+        assert!(Cli::try_parse_from([
+            "ferrik",
+            "new",
+            "demo",
+            "--css",
+            "tailwind",
+            "--skip-tailwind"
+        ])
+        .is_err());
     }
 }

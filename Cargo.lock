@@ -991,11 +991,13 @@ dependencies = [
  "dotenvy",
  "ferrik-core",
  "insta",
+ "reqwest",
  "sea-orm",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
 ]
 
 [[package]]

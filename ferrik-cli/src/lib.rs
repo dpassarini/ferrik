@@ -40,6 +40,7 @@ pub fn execute(cli: Cli) -> Result<()> {
         Commands::Inspect(args) => commands::inspect::run(args, json_output),
         Commands::Check(args) => commands::check::run(args, json_output),
         Commands::Test(args) => commands::test_cmd::run(args, json_output),
+        Commands::Css(args) => commands::css::run(args, json_output),
         Commands::Mcp(args) => commands::mcp::run(args),
         Commands::AgentCreateKey(args) => commands::agent::create_key(args, json_output),
         Commands::AgentRevokeKey(args) => commands::agent::revoke_key(args, json_output),
