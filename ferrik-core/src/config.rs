@@ -1,6 +1,6 @@
 //! Configuration loaders for Ferrik applications (`config/app.toml`, `config/database.toml`, and `.env`).
 
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,7 +13,7 @@ static EPHEMERAL_DEV_SECRET: LazyLock<String> = LazyLock::new(generate_secret_ke
 /// Generates a new cryptographically random 256-bit (64-char hex) application secret key.
 pub fn generate_secret_key() -> String {
     let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     hex::encode(bytes)
 }
 

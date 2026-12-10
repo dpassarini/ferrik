@@ -21,7 +21,7 @@ use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_P
 use base64::Engine;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use rand::Rng;
+use rand::RngExt;
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -287,10 +287,10 @@ impl StorageService {
 /// Generates a URL-safe random 28-character base36 blob key (inspired by Rails ActiveStorage).
 pub fn generate_blob_key() -> String {
     const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut out = String::with_capacity(28);
     for _ in 0..28 {
-        let idx = rng.gen_range(0..ALPHABET.len());
+        let idx = rng.random_range(0..ALPHABET.len());
         out.push(ALPHABET[idx] as char);
     }
     out

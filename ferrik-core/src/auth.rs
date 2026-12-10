@@ -6,7 +6,7 @@ use axum::extract::FromRequestParts;
 use axum::http::header;
 use axum::http::request::Parts;
 use chrono::Utc;
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -92,7 +92,7 @@ impl AuthActor {
 /// Generates a new cryptographically random Agent API key (`ferrik_ak_...`) and its SHA-256 hex digest.
 pub fn generate_agent_key() -> (String, String) {
     let mut bytes = [0u8; 24];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     let raw_key = format!("{}{}", AGENT_KEY_PREFIX, hex::encode(bytes));
     let key_hash = hash_agent_key(&raw_key);
     (raw_key, key_hash)
